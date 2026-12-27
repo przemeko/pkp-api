@@ -137,7 +137,7 @@ def _mock_plk(
         params = request.url.params
         assert params["stations"] == str(FROM_ID)
         assert params["withPlanned"] == "true"
-        assert params["pageSize"] == "100"
+        assert params["pageSize"] == "1000"
         assert "since" not in params
         page = int(params["page"])
         trains = operations_pages[page - 1] if page <= len(operations_pages) else []

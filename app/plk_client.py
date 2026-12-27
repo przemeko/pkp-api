@@ -77,7 +77,7 @@ async def fetch_operations(client: httpx.AsyncClient, settings: Settings) -> lis
             {
                 "stations": str(settings.from_station_id),
                 "withPlanned": "true",
-                "pageSize": "100",
+                "pageSize": "1000",
                 "page": str(page),
             },
         )
