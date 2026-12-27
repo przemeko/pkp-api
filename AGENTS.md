@@ -34,7 +34,7 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
 ## Repo Notes
 - Keep dependencies minimal so the service installs cleanly and starts fast in both Docker and LXC.
 - Manage the virtualenv and lockfile with uv only. Commit `uv.lock`. Do not introduce Poetry, pip-tools, or a hand-maintained `requirements.txt` unless there is a later explicit decision to change tooling.
-- Planned v1 layout (created during implementation, not in the planning PR):
+- Directory layout:
 
 ```
 .
@@ -58,7 +58,7 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
     └── test_api.py
 ```
 
-- Local commands after the scaffold exists:
+- Local commands:
 
 ```
 uv sync

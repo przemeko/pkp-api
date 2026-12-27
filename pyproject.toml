@@ -1,0 +1,23 @@
+[project]
+name = "pkp-api"
+version = "0.1.0"
+description = "Lightweight HTTP API for PKP PLK train departures"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "httpx",
+    "uvicorn[standard]",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "respx",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
