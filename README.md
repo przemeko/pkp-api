@@ -1,1 +1,47 @@
 # pkp-api
+
+Lightweight HTTP API that serves upcoming direct train departures from Staniątki to Kraków Główny for an Inkplate 2 display.
+
+The v1 contract and PKP PLK integration details live in [`docs/api-plan.md`](docs/api-plan.md).
+
+## Local commands
+
+Install / refresh the environment:
+
+```
+uv sync
+```
+
+Run tests:
+
+```
+uv run pytest
+```
+
+Run the API without Docker:
+
+```
+export PLK_API_KEY=...   # real key, never commit
+uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+Run the API with Docker:
+
+```
+cp .env.example .env     # then edit PLK_API_KEY
+docker compose up --build
+```
+
+Verify:
+
+```
+curl -sS http://127.0.0.1:8000/health
+curl -sS "http://127.0.0.1:8000/api/v1/departures?limit=3"
+curl -sS -o /dev/null -w "%{http_code}\n" "http://127.0.0.1:8000/api/v1/departures?limit=0"
+```
+
+Expected:
+
+- `/health` → `200` and `{"status":"ok"}`
+- `/api/v1/departures?limit=3` with a valid key → `200` and JSON matching the plan
+- `limit=0` → `422`
