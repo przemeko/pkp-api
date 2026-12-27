@@ -7,6 +7,7 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
 - Timezone: `Europe/Warsaw`.
 - Target runtime: Proxmox LXC container (`systemd` or container), with Docker maintained for frictionless local runs.
 - Implementation spec: follow `docs/api-plan.md`. That document is the source of truth for the v1 HTTP contract, PKP PLK integration, tests, and Definition of Done.
+- Firmware spec: follow `docs/firmware-plan.md` for the Inkplate 2 PlatformIO client.
 
 ## Tech Stack
 - **API**: Python 3.12 with **FastAPI** + **uvicorn**.
@@ -31,6 +32,11 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
 - PKP PLK authentication uses the `X-API-Key` header sourced from `PLK_API_KEY`.
 - Never commit, print, or log `PLK_API_KEY` or any other secret. Keep only placeholder values in `.env.example`.
 
+## Firmware
+- `firmware/` uses PlatformIO (`pio`). Device builds use `[env:inkplate2]`; pure logic tests run on the host with `pio test -e native`.
+- Keep Wi-Fi secrets out of git: commit `firmware/include/secrets.h.example` only. `firmware/include/secrets.h` is local and gitignored.
+- Implementation spec: `docs/firmware-plan.md`.
+
 ## Repo Notes
 - Keep dependencies minimal so the service installs cleanly and starts fast in both Docker and LXC.
 - Manage the virtualenv and lockfile with uv only. Commit `uv.lock`. Do not introduce Poetry, pip-tools, or a hand-maintained `requirements.txt` unless there is a later explicit decision to change tooling.
@@ -41,6 +47,7 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
 ├── AGENTS.md
 ├── README.md
 ├── docs/api-plan.md
+├── docs/firmware-plan.md
 ├── pyproject.toml
 ├── uv.lock
 ├── .python-version
