@@ -1,0 +1,26 @@
+[Unit]
+Description=PKP departures API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pkp-api
+Group=pkp-api
+WorkingDirectory=/opt/pkp-api
+EnvironmentFile=/etc/pkp-api.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/pkp-api/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+Restart=on-failure
+RestartSec=3
+
+# Keep hardening compatible with uvicorn and outbound HTTPS to PKP PLK.
+# Managed CPython must live under /opt/uv-python (UV_PYTHON_INSTALL_DIR),
+# because ProtectHome=true hides /root, /home, and /run/user.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
