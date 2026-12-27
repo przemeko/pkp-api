@@ -25,7 +25,7 @@ Hard constraints:
 Out of scope for this firmware v1:
 
 - HTTPS, API authentication, or calling PKP PLK directly from the ESP32.
-- NTP / `configTime`. The hour used for sleep comes from `generated_at`.
+- NTP / `configTime`. Sleep duration comes from the next non-cancelled train's `in_minutes`.
 - Partial refresh, LVGL, a second route, or on-device caching of previous JSON beyond the RTC content hash.
 - Changing `app/`, `tests/`, `deploy/`, `pyproject.toml`, `uv.lock`, `Dockerfile`, or `docker-compose.yml`.
 
@@ -40,7 +40,7 @@ Create exactly this layout when implementing. One responsibility per file:
 | `firmware/platformio.ini` | Device env `inkplate2` and optional host env `native`. |
 | `firmware/include/secrets.h.example` | Committed placeholders for Wi-Fi and API URL. |
 | `firmware/include/secrets.h` | Local copy with real values. **Gitignored.** |
-| `firmware/include/config.h` | Timeouts, sleep intervals, day/night hours, layout constants. |
+| `firmware/include/config.h` | Timeouts, train-driven sleep constants, layout constants. |
 | `firmware/src/main.cpp` | Setup-only lifecycle: wake → Wi-Fi → HTTP GET → parse → compare RTC hash → render if needed → deep sleep. `loop()` stays empty. |
 | `firmware/src/api_client.h` | Plain C++ structs and parse / fetch declarations. |
 | `firmware/src/api_client.cpp` | `HTTPClient` GET and ArduinoJson parse into those structs. |
@@ -133,11 +133,11 @@ Notes:
 | `HTTP_CONNECT_TIMEOUT_MS` | `4000` | TCP connect timeout. |
 | `HTTP_READ_TIMEOUT_MS` | `10000` | Response timeout. The LAN API may wait several seconds on PKP PLK. |
 | `HTTP_CONNECT_RETRIES` | `1` | One extra attempt after a transient connect failure. |
-| `ACTIVE_HOUR_START` | `5` | Active window starts at 05:00. |
-| `ACTIVE_HOUR_END` | `23` | Active window ends at 23:00. |
-| `SLEEP_ACTIVE_S` | `300` | 5 minutes during 05:00–23:00. Set to `600` for longer battery life. |
-| `SLEEP_NIGHT_S` | `3600` | 60 minutes during 23:00–05:00. |
-| `SLEEP_ERROR_S` | `300` | 5 minutes after Wi-Fi, HTTP, or JSON failure. `600` is acceptable; keep `300` for quicker recovery. |
+| `PRE_DEPARTURE_WAKE_MIN` | `30` | Wake once about 30 min before departure to catch delays. |
+| `POST_DEPARTURE_BUFFER_MIN` | `1` | Wake 1 min after departure to advance to the next train. |
+| `MAX_SLEEP_S` | `3600` | Cap a single sleep at 60 min to limit ESP32 internal RC RTC drift overnight. |
+| `SLEEP_EMPTY_S` | `3600` | 60 min when no non-cancelled trains are returned. |
+| `SLEEP_ERROR_S` | `300` | 5 min after Wi-Fi, HTTP, or JSON failure. |
 | `DISPLAY_WIDTH` | `212` | Landscape width. |
 | `DISPLAY_HEIGHT` | `104` | Landscape height. |
 | `MAX_DEPARTURES` | `2` | Firmware always requests `limit=2`. |
@@ -206,7 +206,7 @@ Example success body:
 
 Empty upcoming list is still `200` with `"departures": []`.
 
-The firmware uses `generated_at` plus each kept departure's `estimated`, `delay_min`, and `cancelled`. Ignore `from`, `to`, `train_number`, `carrier`, `scheduled`, `departure_at`, `in_minutes`, `platform`, and `track` for rendering. The screen shows only the departure time and delay/cancellation status.
+The firmware uses `generated_at` plus each kept departure's `estimated`, `delay_min`, `cancelled`, and `in_minutes`. `in_minutes` is required for sleep calculation only. The screen shows only the departure time and delay/cancellation status. Ignore `from`, `to`, `train_number`, `carrier`, `scheduled`, `departure_at`, `platform`, and `track`.
 
 ### 4.2 Error responses on current `main`
 
@@ -233,9 +233,9 @@ Parse with ArduinoJson 7 into fixed buffers. Reject the payload when:
 - the root is not an object
 - `generated_at` is missing or shorter than 16 characters
 - `departures` is missing or not an array
-- a kept departure is missing `estimated`, `delay_min`, or `cancelled`
+- a kept departure is missing `estimated`, `delay_min`, `cancelled`, or `in_minutes`
 
-Ignore extra JSON keys, including `train_number`, `carrier`, `platform`, `track`, and `in_minutes`. Keep at most the first two array elements.
+Ignore extra JSON keys, including `train_number`, `carrier`, `platform`, and `track`. Keep at most the first two array elements. Clamp parsed `in_minutes` to `>= 0`.
 
 Suggested structs:
 
@@ -243,6 +243,7 @@ Suggested structs:
 struct Departure {
     char estimated[6];
     int delay_min;
+    int in_minutes;  // sleep calculation only; never rendered
     bool cancelled;
 };
 
@@ -253,7 +254,7 @@ struct DeparturesResponse {
 };
 ```
 
-Extract the header clock as `generated_at[11..15]` (`HH:MM`). Extract the hour as an integer from `generated_at[11..12]`. That hour is already `Europe/Warsaw`.
+Extract the header clock as `generated_at[11..15]` (`HH:MM`). Sleep duration does not use the hour.
 
 ---
 
@@ -340,7 +341,7 @@ UI strings in this plan are already ASCII (`Brak pociagow`, `ODWOLANY`, `BLAD PO
 6. Compute the content hash and decide whether to refresh
 7. Draw and call `display.display()` only when a refresh is required
 8. `WiFi.disconnect(true); WiFi.mode(WIFI_OFF);`
-9. Choose the sleep interval
+9. Compute the sleep interval with `compute_sleep_seconds(resp, is_error)`
 10. `esp_sleep_enable_timer_wakeup(seconds * 1000000ULL); esp_deep_sleep_start();`
 
 `loop()` is empty.
@@ -364,7 +365,7 @@ Hash the rendered content with FNV-1a 32-bit over a canonical ASCII string:
 - for each of the up to 2 departures: `estimated`, `delay_min`, `cancelled`
 - for an error screen: the error kind and HTTP status
 
-Leave `generated_at` and the header `HH:MM` out of the hash. Those values change on every successful fetch even when the visible times are unchanged. An unchanged hash means the panel already shows the correct frame. The header clock then stays at the last actual refresh, which is the intended meaning of that field.
+Leave `generated_at`, the header `HH:MM`, and `in_minutes` out of the hash. Those values change on every successful fetch even when the visible times are unchanged. An unchanged hash means the panel already shows the correct frame. The header clock then stays at the last actual refresh, which is the intended meaning of that field.
 
 Refresh rules, applied **day and night**:
 
@@ -376,20 +377,29 @@ Refresh rules, applied **day and night**:
 
 A skipped refresh still fetches live data, updates RTC state as needed, disconnects Wi-Fi, and sleeps. Unchanged wakes then cost about 2–3 s of Wi-Fi + HTTP instead of a 15–21 s panel refresh.
 
-### 6.3 Adaptive sleep interval
+### 6.3 Train-driven sleep interval
 
-Parse the hour from `generated_at`. Do not call NTP.
+Do not call NTP and do not branch on the hour from `generated_at`. Implement:
 
-| Condition | Sleep |
-| --- | --- |
-| Successful parse, hour in `05..22` | `SLEEP_ACTIVE_S` (300 s). `600` is an easy `config.h` tweak for longer battery life. |
-| Successful parse, hour in `23, 0, 1, 2, 3, 4` | `SLEEP_NIGHT_S` (3600 s) |
-| Wi-Fi, HTTP, or JSON error | `SLEEP_ERROR_S` (300 s), including at night. `600` is acceptable; keep `300` for quicker recovery. |
-| `generated_at` hour cannot be parsed | `SLEEP_ERROR_S` |
+```cpp
+uint32_t compute_sleep_seconds(const DeparturesResponse& resp, bool is_error);
+```
 
-Active-hour 5-minute wakes are cheap when the hashed summary is unchanged: the device spends about 2–3 s on Wi-Fi + HTTP and skips the 15–21 s display refresh.
+Algorithm:
 
-Never busy-loop on failure. After handling the error screen, disconnect Wi-Fi and sleep.
+1. If `is_error`: return `SLEEP_ERROR_S` (300 s).
+2. Pick the first departure where `cancelled == false`. If none exist (`count == 0` or every kept departure is cancelled): return `SLEEP_EMPTY_S` (3600 s).
+3. Let `m = target.in_minutes`, already clamped to `>= 0`.
+4. If `m > PRE_DEPARTURE_WAKE_MIN` (`m > 30`):  
+   `sleep_min = min(m - 30, 60)`  
+   return `sleep_min * 60` seconds. This wakes at T-30, and never sleeps longer than `MAX_SLEEP_S`.
+5. Else (`m <= 30`): return `(m + POST_DEPARTURE_BUFFER_MIN) * 60` seconds. When `m == 0`, this is the 60 s minimum.
+
+The display still shows `generated_at` `HH:MM` as the last refresh time in the header. The 24/7 skip-refresh rule in §6.2 is unchanged: hash `screen_kind`, `count`, `estimated`, `delay_min`, and `cancelled`.
+
+Unchanged wakes stay cheap: about 2–3 s of Wi-Fi + HTTP, and `display.display()` is skipped when the hash matches.
+
+Never busy-loop on failure. After handling the error screen, disconnect Wi-Fi and sleep `SLEEP_ERROR_S`.
 
 ---
 
@@ -414,13 +424,14 @@ The official library example `Inkplate2_Hello_World` is an acceptable smoke sket
 
 JSON parsing:
 
-- normal on-time payload with two departures; parsed struct keeps only `estimated`, `delay_min`, and `cancelled`
+- normal on-time payload with two departures; parsed struct keeps `estimated`, `delay_min`, `cancelled`, and `in_minutes`
 - delayed departure (`delay_min > 0`)
 - cancelled departure (`cancelled: true`)
 - empty `departures: []`
 - one departure only (`count == 1`)
+- missing `in_minutes` is a parse error
 - malformed JSON, missing `generated_at`, missing `departures`
-- extra unknown keys ignored, including `train_number`, `carrier`, `platform`, `track`, and `in_minutes`
+- extra unknown keys ignored, including `train_number`, `carrier`, `platform`, and `track`
 - more than two array items truncated to two
 
 Polish → ASCII:
@@ -431,17 +442,23 @@ Polish → ASCII:
 - uppercase `ĄĆĘŁŃÓŚŹŻ`
 - already-ASCII input unchanged
 
-Sleep interval:
+Sleep interval (`compute_sleep_seconds`):
 
-- hour `5` and hour `22` → 300 s
-- hour `23` and hour `4` → 3600 s
-- error flag → 300 s even at hour `2`
+- `m = 330` (overnight) → `3600` s (60 min cap)
+- `m = 45` → `900` s (15 min, wakes at T-30)
+- `m = 31` → `60` s (1 min, wakes at T-30)
+- `m = 30` → `1860` s (31 min, wakes at T+1)
+- `m = 12` → `780` s (13 min, wakes at T+1)
+- `m = 0` → `60` s (1 min)
+- first departure cancelled, second has `m = 40` → uses the second train (`600` s)
+- all cancelled or empty → `3600` s
+- error → `300` s
 
 Content hash and skip-refresh:
 
 - two payloads that differ only in `generated_at`, `in_minutes`, `train_number`, `carrier`, `platform`, or `track` produce the same hash
 - changing `count`, `estimated`, `delay_min`, or `cancelled` changes the hash
-- matching `screen_kind` and hash → skip refresh, including during active hours
+- matching `screen_kind` and hash → skip refresh, day and night
 - cold boot, hash/kind change, or error recovery → refresh
 - repeated identical error kind/status → skip refresh
 
@@ -458,8 +475,8 @@ Content hash and skip-refresh:
    - `Brak pociagow` when the API returns an empty list
    - `BLAD POLACZENIA` with the API stopped or the SSID wrong, then a new wake about 5 minutes later
    - a second identical error wake that does not flicker the panel
-5. Serial log must show Wi-Fi connect, HTTP status, parse result, whether the panel refreshed, sleep seconds, then silence until the next timer wake.
-6. Day and night, confirm that an unchanged hashed summary skips `display.display()`. Confirm a redraw when a train departs, a delay changes, or a cancellation changes. Overnight, confirm a 60-minute sleep.
+5. Serial log must show Wi-Fi connect, HTTP status, parse result, whether the panel refreshed, `in_minutes` of the sleep target, computed sleep seconds, then silence until the next timer wake.
+6. Day and night, confirm that an unchanged hashed summary skips `display.display()`. Confirm a redraw when a train departs, a delay changes, or a cancellation changes. Confirm sleep follows §6.3: about T-30 when the next train is more than 30 min away, T+1 inside the last 30 min, 60 min when empty or overnight-capped, and 5 min after an error.
 
 ### Implementation order
 
@@ -481,5 +498,6 @@ Firmware implementation is done only when all of the following are true:
 - [ ] The panel shows only the two `estimated` times plus delay/cancellation status. Carrier, train number, platform, track, and `in_minutes` stay off screen.
 - [ ] Train #1 status text, including `ODWOLANY`, fits inside 212 px with zero clipping.
 - [ ] Wi-Fi is disconnected before deep sleep. Error paths sleep 5 minutes and do not retry in a tight loop.
+- [ ] Sleep duration comes from `compute_sleep_seconds` and the next non-cancelled `in_minutes`. `in_minutes` is parsed, never drawn, and never hashed.
 - [ ] Day and night, matching `screen_kind` and content hash skip `display.display()`. Cold boot, hash/kind change, and error recovery redraw. Repeated identical errors skip redraw.
 - [ ] `PLK_API_KEY` is unused by the firmware and remains only on the API host.
