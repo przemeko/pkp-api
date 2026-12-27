@@ -37,7 +37,7 @@ static uint32_t fnv1a32(const char *text) {
 }
 
 static bool parse_kept_departure(JsonObject item, Departure *out) {
-    if (item["estimated"].isNull() || !item["estimated"].is<const char *>()) {
+    if (item["scheduled"].isNull() || !item["scheduled"].is<const char *>()) {
         return false;
     }
     if (item["delay_min"].isNull() || !item["delay_min"].is<int>()) {
@@ -50,7 +50,7 @@ static bool parse_kept_departure(JsonObject item, Departure *out) {
         return false;
     }
 
-    copy_cstr(out->estimated, sizeof(out->estimated), item["estimated"].as<const char *>());
+    copy_cstr(out->scheduled, sizeof(out->scheduled), item["scheduled"].as<const char *>());
     out->delay_min = item["delay_min"].as<int>();
     out->cancelled = item["cancelled"].as<bool>();
     out->in_minutes = item["in_minutes"].as<int>();
@@ -182,7 +182,7 @@ uint32_t content_hash_success(uint8_t screen_kind, const DeparturesResponse &res
             canonical + written,
             sizeof(canonical) - static_cast<size_t>(written),
             "|%s,%d,%d",
-            resp.departures[i].estimated,
+            resp.departures[i].scheduled,
             resp.departures[i].delay_min,
             resp.departures[i].cancelled ? 1 : 0
         );

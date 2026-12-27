@@ -102,7 +102,7 @@ static void draw_train1(Inkplate &display, const Departure &dep) {
     display.setTextSize(4);
     display.setTextColor(time_color(dep));
     display.setCursor(2, 22);
-    print_ascii(display, dep.estimated);
+    print_ascii(display, dep.scheduled);
 
     if (dep.cancelled) {
         const char *status = "ODWOLANY";
@@ -127,7 +127,7 @@ static void draw_train2(Inkplate &display, const Departure &dep) {
     display.setTextSize(2);
     display.setTextColor(time_color(dep));
     display.setCursor(2, 74);
-    print_ascii(display, dep.estimated);
+    print_ascii(display, dep.scheduled);
 
     if (dep.cancelled) {
         const char *status = "ODW";

@@ -6,7 +6,7 @@
 #include "config.h"
 
 struct Departure {
-    char estimated[6];
+    char scheduled[6];
     int delay_min;
     int in_minutes;  // sleep calculation only; never rendered
     bool cancelled;
