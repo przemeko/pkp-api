@@ -206,7 +206,7 @@ Example success body:
 
 Empty upcoming list is still `200` with `"departures": []`.
 
-The firmware uses `generated_at` plus each kept departure's `estimated`, `delay_min`, `cancelled`, and `in_minutes`. `in_minutes` is required for sleep calculation only. The screen shows only the departure time and delay/cancellation status. Ignore `from`, `to`, `train_number`, `carrier`, `scheduled`, `departure_at`, `platform`, and `track`.
+The firmware uses `generated_at` plus each kept departure's `scheduled`, `delay_min`, `cancelled`, and `in_minutes`. The screen always shows the planned `scheduled` time (`HH:MM`) and delay/cancellation status. When `delay_min > 0`, that planned time is drawn in red with a `+Xm` badge. `in_minutes` is required for sleep calculation only: the API computes it from the effective `departure_at`, so the board still wakes after a delayed train actually departs. Ignore `from`, `to`, `train_number`, `carrier`, `estimated`, `departure_at`, `platform`, and `track`.
 
 ### 4.2 Error responses on current `main`
 
@@ -233,15 +233,15 @@ Parse with ArduinoJson 7 into fixed buffers. Reject the payload when:
 - the root is not an object
 - `generated_at` is missing or shorter than 16 characters
 - `departures` is missing or not an array
-- a kept departure is missing `estimated`, `delay_min`, `cancelled`, or `in_minutes`
+- a kept departure is missing `scheduled`, `delay_min`, `cancelled`, or `in_minutes`
 
-Ignore extra JSON keys, including `train_number`, `carrier`, `platform`, and `track`. Keep at most the first two array elements. Clamp parsed `in_minutes` to `>= 0`.
+Ignore extra JSON keys, including `estimated`, `train_number`, `carrier`, `platform`, and `track`. Keep at most the first two array elements. Clamp parsed `in_minutes` to `>= 0`. Sleep calculation continues to use `in_minutes`.
 
 Suggested structs:
 
 ```cpp
 struct Departure {
-    char estimated[6];
+    char scheduled[6];
     int delay_min;
     int in_minutes;  // sleep calculation only; never rendered
     bool cancelled;
@@ -276,7 +276,7 @@ Readable from 1–2 meters: train #1 uses size 4; train #2 uses size 2.
 
 Applies to `departures[0]`.
 
-- Large time: `estimated` (example `08:14`), `setTextSize(4)`, cursor `(2, 22)`. Width is 120 px, height 32 px, so the glyphs occupy `x=2..121`, `y=22..53`. Color `INKPLATE2_BLACK` when on time and not cancelled. Color `INKPLATE2_RED` when `cancelled == true` or `delay_min > 0`. Early trains (`delay_min < 0`) stay black.
+- Large time: `scheduled` (example `08:14`), `setTextSize(4)`, cursor `(2, 22)`. Width is 120 px, height 32 px, so the glyphs occupy `x=2..121`, `y=22..53`. Always render the planned `scheduled` time. Color `INKPLATE2_BLACK` when on time and not cancelled. Color `INKPLATE2_RED` when `cancelled == true` or `delay_min > 0`. Early trains (`delay_min < 0`) stay black.
 - Status beside the time, right-aligned with a 2 px margin, vertically centered on the large time:
   - If `cancelled`: red `ODWOLANY` at size 1, cursor `(162, 34)`. Size 1 is required here: size 2 `ODWOLANY` is 96 px wide and would collide with the size-4 time.
   - Else if `delay_min > 0`: red `+Xm` at size 2. Example `+5m` is 36 px wide, cursor `(174, 30)`.
@@ -287,7 +287,7 @@ Applies to `departures[0]`.
 
 Applies to `departures[1]` when `count >= 2`.
 
-- Time: `estimated`, `setTextSize(2)`, cursor `(2, 74)`. Width is 60 px, height 16 px. Same black/red rule as train #1.
+- Time: `scheduled`, `setTextSize(2)`, cursor `(2, 74)`. Width is 60 px, height 16 px. Always render the planned `scheduled` time. Same black/red rule as train #1.
 - Status beside the time, size 2, right-aligned with a 2 px margin:
   - If `cancelled`: red `ODW`, cursor `(174, 74)`
   - Else if `delay_min > 0`: red `+Xm`
@@ -362,10 +362,10 @@ Hash the rendered content with FNV-1a 32-bit over a canonical ASCII string:
 
 - `screen_kind`
 - departure `count`
-- for each of the up to 2 departures: `estimated`, `delay_min`, `cancelled`
+- for each of the up to 2 departures: `scheduled`, `delay_min`, `cancelled`
 - for an error screen: the error kind and HTTP status
 
-Leave `generated_at`, the header `HH:MM`, and `in_minutes` out of the hash. Those values change on every successful fetch even when the visible times are unchanged. An unchanged hash means the panel already shows the correct frame. The header clock then stays at the last actual refresh, which is the intended meaning of that field.
+Leave `generated_at`, the header `HH:MM`, `estimated`, and `in_minutes` out of the hash. Those values can change on a successful fetch even when the visible planned times are unchanged. An unchanged hash means the panel already shows the correct frame. The header clock then stays at the last actual refresh, which is the intended meaning of that field.
 
 Refresh rules, applied **day and night**:
 
@@ -395,7 +395,7 @@ Algorithm:
    return `sleep_min * 60` seconds. This wakes at T-30, and never sleeps longer than `MAX_SLEEP_S`.
 5. Else (`m <= 30`): return `(m + POST_DEPARTURE_BUFFER_MIN) * 60` seconds. When `m == 0`, this is the 60 s minimum.
 
-The display still shows `generated_at` `HH:MM` as the last refresh time in the header. The 24/7 skip-refresh rule in §6.2 is unchanged: hash `screen_kind`, `count`, `estimated`, `delay_min`, and `cancelled`.
+The display still shows `generated_at` `HH:MM` as the last refresh time in the header. Sleep still uses `in_minutes` from the effective `departure_at`. The 24/7 skip-refresh rule in §6.2 is unchanged: hash `screen_kind`, `count`, `scheduled`, `delay_min`, and `cancelled`. Changing `estimated` alone does not change the hash.
 
 Unchanged wakes stay cheap: about 2–3 s of Wi-Fi + HTTP, and `display.display()` is skipped when the hash matches.
 
@@ -424,14 +424,16 @@ The official library example `Inkplate2_Hello_World` is an acceptable smoke sket
 
 JSON parsing:
 
-- normal on-time payload with two departures; parsed struct keeps `estimated`, `delay_min`, `cancelled`, and `in_minutes`
-- delayed departure (`delay_min > 0`)
+- normal on-time payload with two departures; parsed struct keeps `scheduled`, `delay_min`, `cancelled`, and `in_minutes`
+- delayed departure (`delay_min > 0`); parsed time is the planned `scheduled` value
 - cancelled departure (`cancelled: true`)
 - empty `departures: []`
 - one departure only (`count == 1`)
+- missing `scheduled` is a parse error
 - missing `in_minutes` is a parse error
 - malformed JSON, missing `generated_at`, missing `departures`
-- extra unknown keys ignored, including `train_number`, `carrier`, `platform`, and `track`
+- extra unknown keys ignored, including `estimated`, `train_number`, `carrier`, `platform`, and `track`
+- changing `estimated` alone does not change the parsed `scheduled` value
 - more than two array items truncated to two
 
 Polish → ASCII:
@@ -456,8 +458,8 @@ Sleep interval (`compute_sleep_seconds`):
 
 Content hash and skip-refresh:
 
-- two payloads that differ only in `generated_at`, `in_minutes`, `train_number`, `carrier`, `platform`, or `track` produce the same hash
-- changing `count`, `estimated`, `delay_min`, or `cancelled` changes the hash
+- two payloads that differ only in `generated_at`, `in_minutes`, `estimated`, `train_number`, `carrier`, `platform`, or `track` produce the same hash
+- changing `count`, `scheduled`, `delay_min`, or `cancelled` changes the hash
 - matching `screen_kind` and hash → skip refresh, day and night
 - cold boot, hash/kind change, or error recovery → refresh
 - repeated identical error kind/status → skip refresh
@@ -469,8 +471,8 @@ Content hash and skip-refresh:
 3. `pio run -e inkplate2 -t upload` and open the serial monitor at 115200.
 4. On the physical panel, verify:
    - header `STANIATKI -> KRAKOW` and the last-refresh `HH:MM`
-   - train #1 large `estimated` time, with red `+Xm` or size-1 `ODWOLANY` beside it when needed, and no clipping at 212 px
-   - train #2 smaller `estimated` time, with red `+Xm` or `ODW` beside it when needed
+   - train #1 large planned `scheduled` time, with red `+Xm` or size-1 `ODWOLANY` beside it when needed, and no clipping at 212 px. A delayed train keeps the planned clock in red
+   - train #2 smaller planned `scheduled` time, with red `+Xm` or `ODW` beside it when needed
    - no carrier, train number, platform, track, or `in_minutes` on screen
    - `Brak pociagow` when the API returns an empty list
    - `BLAD POLACZENIA` with the API stopped or the SSID wrong, then a new wake about 5 minutes later
@@ -495,9 +497,9 @@ Firmware implementation is done only when all of the following are true:
 - [ ] `pio run -e inkplate2` builds with the pinned pioarduino platform and Inkplate library `11.2.1`.
 - [ ] The board uploads over CH340C and the serial monitor works at 115200.
 - [ ] Live `GET /api/v1/departures?limit=2` renders on the 212×104 panel with the layout in §5.
-- [ ] The panel shows only the two `estimated` times plus delay/cancellation status. Carrier, train number, platform, track, and `in_minutes` stay off screen.
+- [ ] The panel shows only the two planned `scheduled` times plus delay/cancellation status. A delayed train keeps that planned time in red with a `+Xm` badge. Carrier, train number, platform, track, and `in_minutes` stay off screen.
 - [ ] Train #1 status text, including `ODWOLANY`, fits inside 212 px with zero clipping.
 - [ ] Wi-Fi is disconnected before deep sleep. Error paths sleep 5 minutes and do not retry in a tight loop.
-- [ ] Sleep duration comes from `compute_sleep_seconds` and the next non-cancelled `in_minutes`. `in_minutes` is parsed, never drawn, and never hashed.
+- [ ] Sleep duration comes from `compute_sleep_seconds` and the next non-cancelled `in_minutes`. `in_minutes` is parsed, never drawn, and never hashed. It still follows the effective `departure_at`, so a delayed train keeps the board asleep until that train actually departs.
 - [ ] Day and night, matching `screen_kind` and content hash skip `display.display()`. Cold boot, hash/kind change, and error recovery redraw. Repeated identical errors skip redraw.
 - [ ] `PLK_API_KEY` is unused by the firmware and remains only on the API host.

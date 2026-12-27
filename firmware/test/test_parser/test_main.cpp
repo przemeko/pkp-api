@@ -50,13 +50,13 @@ static DeparturesResponse make_resp(int count, int in_minutes, bool cancelled0, 
     strncpy(resp.generated_at, "2026-12-27T16:52:00+01:00", sizeof(resp.generated_at) - 1);
     resp.count = count;
     if (count >= 1) {
-        strncpy(resp.departures[0].estimated, "17:03", sizeof(resp.departures[0].estimated) - 1);
+        strncpy(resp.departures[0].scheduled, "16:58", sizeof(resp.departures[0].scheduled) - 1);
         resp.departures[0].delay_min = 0;
         resp.departures[0].in_minutes = in_minutes;
         resp.departures[0].cancelled = cancelled0;
     }
     if (count >= 2) {
-        strncpy(resp.departures[1].estimated, "17:40", sizeof(resp.departures[1].estimated) - 1);
+        strncpy(resp.departures[1].scheduled, "17:40", sizeof(resp.departures[1].scheduled) - 1);
         resp.departures[1].delay_min = 0;
         resp.departures[1].in_minutes = 40;
         resp.departures[1].cancelled = cancelled1;
@@ -69,11 +69,11 @@ void test_parse_two_on_time_departures(void) {
     TEST_ASSERT_TRUE(parse_ok(TWO_ON_TIME, &resp));
     TEST_ASSERT_EQUAL_STRING("2026-12-27T16:52:00+01:00", resp.generated_at);
     TEST_ASSERT_EQUAL_INT(2, resp.count);
-    TEST_ASSERT_EQUAL_STRING("17:03", resp.departures[0].estimated);
+    TEST_ASSERT_EQUAL_STRING("16:58", resp.departures[0].scheduled);
     TEST_ASSERT_EQUAL_INT(0, resp.departures[0].delay_min);
     TEST_ASSERT_FALSE(resp.departures[0].cancelled);
     TEST_ASSERT_EQUAL_INT(11, resp.departures[0].in_minutes);
-    TEST_ASSERT_EQUAL_STRING("17:40", resp.departures[1].estimated);
+    TEST_ASSERT_EQUAL_STRING("17:40", resp.departures[1].scheduled);
     TEST_ASSERT_EQUAL_INT(48, resp.departures[1].in_minutes);
 }
 
@@ -82,6 +82,7 @@ void test_parse_delayed_departure(void) {
         "{"
         "\"generated_at\":\"2026-12-27T16:52:00+01:00\","
         "\"departures\":[{"
+        "\"scheduled\":\"16:58\","
         "\"estimated\":\"17:08\","
         "\"delay_min\":5,"
         "\"in_minutes\":16,"
@@ -91,7 +92,7 @@ void test_parse_delayed_departure(void) {
     DeparturesResponse resp;
     TEST_ASSERT_TRUE(parse_ok(json, &resp));
     TEST_ASSERT_EQUAL_INT(1, resp.count);
-    TEST_ASSERT_EQUAL_STRING("17:08", resp.departures[0].estimated);
+    TEST_ASSERT_EQUAL_STRING("16:58", resp.departures[0].scheduled);
     TEST_ASSERT_EQUAL_INT(5, resp.departures[0].delay_min);
     TEST_ASSERT_FALSE(resp.departures[0].cancelled);
     TEST_ASSERT_EQUAL_INT(16, resp.departures[0].in_minutes);
@@ -102,6 +103,7 @@ void test_parse_cancelled_departure(void) {
         "{"
         "\"generated_at\":\"2026-12-27T16:52:00+01:00\","
         "\"departures\":[{"
+        "\"scheduled\":\"16:58\","
         "\"estimated\":\"17:03\","
         "\"delay_min\":0,"
         "\"in_minutes\":11,"
@@ -111,6 +113,7 @@ void test_parse_cancelled_departure(void) {
     DeparturesResponse resp;
     TEST_ASSERT_TRUE(parse_ok(json, &resp));
     TEST_ASSERT_TRUE(resp.departures[0].cancelled);
+    TEST_ASSERT_EQUAL_STRING("16:58", resp.departures[0].scheduled);
 }
 
 void test_parse_empty_departures(void) {
@@ -129,7 +132,7 @@ void test_parse_one_departure(void) {
         "{"
         "\"generated_at\":\"2026-12-27T16:52:00+01:00\","
         "\"departures\":[{"
-        "\"estimated\":\"17:03\","
+        "\"scheduled\":\"16:58\","
         "\"delay_min\":0,"
         "\"in_minutes\":11,"
         "\"cancelled\":false"
@@ -138,6 +141,22 @@ void test_parse_one_departure(void) {
     DeparturesResponse resp;
     TEST_ASSERT_TRUE(parse_ok(json, &resp));
     TEST_ASSERT_EQUAL_INT(1, resp.count);
+    TEST_ASSERT_EQUAL_STRING("16:58", resp.departures[0].scheduled);
+}
+
+void test_parse_missing_scheduled_is_error(void) {
+    const char *json =
+        "{"
+        "\"generated_at\":\"2026-12-27T16:52:00+01:00\","
+        "\"departures\":[{"
+        "\"estimated\":\"17:03\","
+        "\"delay_min\":0,"
+        "\"in_minutes\":11,"
+        "\"cancelled\":false"
+        "}]"
+        "}";
+    DeparturesResponse resp;
+    TEST_ASSERT_FALSE(parse_ok(json, &resp));
 }
 
 void test_parse_missing_in_minutes_is_error(void) {
@@ -145,13 +164,37 @@ void test_parse_missing_in_minutes_is_error(void) {
         "{"
         "\"generated_at\":\"2026-12-27T16:52:00+01:00\","
         "\"departures\":[{"
-        "\"estimated\":\"17:03\","
+        "\"scheduled\":\"16:58\","
         "\"delay_min\":0,"
         "\"cancelled\":false"
         "}]"
         "}";
     DeparturesResponse resp;
     TEST_ASSERT_FALSE(parse_ok(json, &resp));
+}
+
+void test_parse_missing_delay_min_or_cancelled_is_error(void) {
+    const char *missing_delay =
+        "{"
+        "\"generated_at\":\"2026-12-27T16:52:00+01:00\","
+        "\"departures\":[{"
+        "\"scheduled\":\"16:58\","
+        "\"in_minutes\":11,"
+        "\"cancelled\":false"
+        "}]"
+        "}";
+    const char *missing_cancelled =
+        "{"
+        "\"generated_at\":\"2026-12-27T16:52:00+01:00\","
+        "\"departures\":[{"
+        "\"scheduled\":\"16:58\","
+        "\"delay_min\":0,"
+        "\"in_minutes\":11"
+        "}]"
+        "}";
+    DeparturesResponse resp;
+    TEST_ASSERT_FALSE(parse_ok(missing_delay, &resp));
+    TEST_ASSERT_FALSE(parse_ok(missing_cancelled, &resp));
 }
 
 void test_parse_malformed_and_missing_fields(void) {
@@ -169,7 +212,40 @@ void test_parse_ignores_extra_keys(void) {
     DeparturesResponse resp;
     TEST_ASSERT_TRUE(parse_ok(TWO_ON_TIME, &resp));
     TEST_ASSERT_EQUAL_INT(2, resp.count);
-    TEST_ASSERT_EQUAL_STRING("17:03", resp.departures[0].estimated);
+    TEST_ASSERT_EQUAL_STRING("16:58", resp.departures[0].scheduled);
+}
+
+void test_parse_ignores_estimated_value(void) {
+    const char *base =
+        "{"
+        "\"generated_at\":\"2026-12-27T16:52:00+01:00\","
+        "\"departures\":[{"
+        "\"scheduled\":\"16:58\","
+        "\"estimated\":\"17:03\","
+        "\"delay_min\":5,"
+        "\"in_minutes\":16,"
+        "\"cancelled\":false"
+        "}]"
+        "}";
+    const char *changed_estimated =
+        "{"
+        "\"generated_at\":\"2026-12-27T16:52:00+01:00\","
+        "\"departures\":[{"
+        "\"scheduled\":\"16:58\","
+        "\"estimated\":\"17:20\","
+        "\"delay_min\":5,"
+        "\"in_minutes\":16,"
+        "\"cancelled\":false"
+        "}]"
+        "}";
+    DeparturesResponse a;
+    DeparturesResponse b;
+    TEST_ASSERT_TRUE(parse_ok(base, &a));
+    TEST_ASSERT_TRUE(parse_ok(changed_estimated, &b));
+    TEST_ASSERT_EQUAL_STRING("16:58", a.departures[0].scheduled);
+    TEST_ASSERT_EQUAL_STRING("16:58", b.departures[0].scheduled);
+    TEST_ASSERT_EQUAL_INT(a.departures[0].delay_min, b.departures[0].delay_min);
+    TEST_ASSERT_EQUAL_INT(a.departures[0].in_minutes, b.departures[0].in_minutes);
 }
 
 void test_parse_truncates_to_two(void) {
@@ -177,16 +253,16 @@ void test_parse_truncates_to_two(void) {
         "{"
         "\"generated_at\":\"2026-12-27T16:52:00+01:00\","
         "\"departures\":["
-        "{\"estimated\":\"17:03\",\"delay_min\":0,\"in_minutes\":11,\"cancelled\":false},"
-        "{\"estimated\":\"17:40\",\"delay_min\":0,\"in_minutes\":48,\"cancelled\":false},"
-        "{\"estimated\":\"18:10\",\"delay_min\":0,\"in_minutes\":78,\"cancelled\":false}"
+        "{\"scheduled\":\"16:58\",\"delay_min\":0,\"in_minutes\":11,\"cancelled\":false},"
+        "{\"scheduled\":\"17:40\",\"delay_min\":0,\"in_minutes\":48,\"cancelled\":false},"
+        "{\"scheduled\":\"18:10\",\"delay_min\":0,\"in_minutes\":78,\"cancelled\":false}"
         "]"
         "}";
     DeparturesResponse resp;
     TEST_ASSERT_TRUE(parse_ok(json, &resp));
     TEST_ASSERT_EQUAL_INT(2, resp.count);
-    TEST_ASSERT_EQUAL_STRING("17:03", resp.departures[0].estimated);
-    TEST_ASSERT_EQUAL_STRING("17:40", resp.departures[1].estimated);
+    TEST_ASSERT_EQUAL_STRING("16:58", resp.departures[0].scheduled);
+    TEST_ASSERT_EQUAL_STRING("17:40", resp.departures[1].scheduled);
 }
 
 void test_parse_clamps_negative_in_minutes(void) {
@@ -194,7 +270,7 @@ void test_parse_clamps_negative_in_minutes(void) {
         "{"
         "\"generated_at\":\"2026-12-27T16:52:00+01:00\","
         "\"departures\":[{"
-        "\"estimated\":\"17:03\","
+        "\"scheduled\":\"16:58\","
         "\"delay_min\":0,"
         "\"in_minutes\":-4,"
         "\"cancelled\":false"
@@ -261,6 +337,7 @@ void test_content_hash_ignores_volatile_fields(void) {
         "\"departures\":[{"
         "\"train_number\":\"43312\","
         "\"carrier\":\"KML\","
+        "\"scheduled\":\"16:58\","
         "\"estimated\":\"17:03\","
         "\"delay_min\":0,"
         "\"in_minutes\":11,"
@@ -275,7 +352,8 @@ void test_content_hash_ignores_volatile_fields(void) {
         "\"departures\":[{"
         "\"train_number\":\"99999\","
         "\"carrier\":\"PR\","
-        "\"estimated\":\"17:03\","
+        "\"scheduled\":\"16:58\","
+        "\"estimated\":\"17:20\","
         "\"delay_min\":0,"
         "\"in_minutes\":6,"
         "\"platform\":\"2\","
@@ -309,9 +387,9 @@ void test_content_hash_changes_with_visible_fields(void) {
         content_hash_success(screen_kind_for_success(count_changed), count_changed)
     );
 
-    DeparturesResponse estimated_changed = base;
-    strncpy(estimated_changed.departures[0].estimated, "17:08", 5);
-    TEST_ASSERT_NOT_EQUAL(hash, content_hash_success(kind, estimated_changed));
+    DeparturesResponse scheduled_changed = base;
+    strncpy(scheduled_changed.departures[0].scheduled, "17:08", 5);
+    TEST_ASSERT_NOT_EQUAL(hash, content_hash_success(kind, scheduled_changed));
 
     DeparturesResponse delay_changed = base;
     delay_changed.departures[0].delay_min = 5;
@@ -352,9 +430,12 @@ int main(int argc, char **argv) {
     RUN_TEST(test_parse_cancelled_departure);
     RUN_TEST(test_parse_empty_departures);
     RUN_TEST(test_parse_one_departure);
+    RUN_TEST(test_parse_missing_scheduled_is_error);
     RUN_TEST(test_parse_missing_in_minutes_is_error);
+    RUN_TEST(test_parse_missing_delay_min_or_cancelled_is_error);
     RUN_TEST(test_parse_malformed_and_missing_fields);
     RUN_TEST(test_parse_ignores_extra_keys);
+    RUN_TEST(test_parse_ignores_estimated_value);
     RUN_TEST(test_parse_truncates_to_two);
     RUN_TEST(test_parse_clamps_negative_in_minutes);
     RUN_TEST(test_polish_to_ascii);
