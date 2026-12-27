@@ -319,6 +319,7 @@ bool fetch_departures(FetchResult *result) {
     http.setConnectTimeout(HTTP_CONNECT_TIMEOUT_MS);
     http.setTimeout(HTTP_READ_TIMEOUT_MS);
     http.setReuse(false);
+    http.setUserAgent("Inkplate2/1.0");
 
     int status = 0;
     char body[HTTP_BODY_MAX_BYTES + 1];
