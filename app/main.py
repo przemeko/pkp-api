@@ -1,13 +1,73 @@
+import logging
 from datetime import timedelta
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 
 from app import departures as departures_logic
 from app.config import settings
 from app.plk_client import UpstreamError, fetch_upstream
 
+logger = logging.getLogger("pkp_api")
+
+
+def _configure_logging() -> None:
+    logger.setLevel(logging.INFO)
+    if logger.handlers:
+        return
+    handler = logging.StreamHandler()
+    handler.setLevel(logging.INFO)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logger.addHandler(handler)
+
+
+def _sanitize_log_value(value: str) -> str:
+    return value.replace("\r", " ").replace("\n", " ")
+
+
+def _client_ip(request: Request) -> str:
+    forwarded_for = _sanitize_log_value(request.headers.get("x-forwarded-for", "")).strip()
+    if forwarded_for:
+        first_hop = forwarded_for.split(",")[0].strip()
+        if first_hop:
+            return first_hop
+    if request.client is not None and request.client.host:
+        return request.client.host
+    return "-"
+
+
+def _user_agent(request: Request) -> str:
+    raw = request.headers.get("user-agent")
+    if raw is None:
+        return "-"
+    cleaned = _sanitize_log_value(raw).strip()
+    return cleaned or "-"
+
+
+_configure_logging()
+
 app = FastAPI()
+
+
+@app.middleware("http")
+async def log_request(request: Request, call_next):
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    finally:
+        path = request.url.path
+        if request.url.query:
+            path = f"{path}?{request.url.query}"
+        logger.info(
+            "%s %s %s ip=%s user_agent=%s",
+            request.method,
+            _sanitize_log_value(path),
+            status_code,
+            _client_ip(request),
+            _user_agent(request),
+        )
 
 
 @app.get("/health")
