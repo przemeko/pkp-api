@@ -2,7 +2,7 @@
 
 Lightweight HTTP API that serves upcoming direct train departures from Staniątki to Kraków Główny for an Inkplate 2 display.
 
-The v1 contract and PKP PLK integration details live in [`docs/api-plan.md`](docs/api-plan.md).
+The v1 contract and PKP PLK integration details live in [`docs/api-plan.md`](docs/api-plan.md). Inkplate 2 firmware lives in [`firmware/`](firmware/) and follows [`docs/firmware-plan.md`](docs/firmware-plan.md).
 
 ## Local commands
 
@@ -45,3 +45,16 @@ Expected:
 - `/health` → `200` and `{"status":"ok"}`
 - `/api/v1/departures?limit=3` with a valid key → `200` and JSON matching the plan
 - `limit=0` → `422`
+
+## Firmware
+
+```
+cd firmware
+cp include/secrets.h.example include/secrets.h   # then edit Wi-Fi and API_BASE_URL
+pio test -e native
+pio run -e inkplate2
+pio run -e inkplate2 -t upload
+pio device monitor -b 115200
+```
+
+`include/secrets.h` is local and gitignored. The firmware calls `GET /api/v1/departures?limit=2` on the LAN API and never uses `PLK_API_KEY`.
