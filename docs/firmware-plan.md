@@ -8,7 +8,7 @@ The HTTP payload is the live v1 contract on `main`, produced by `app/departures.
 
 ## 1. Goal & Hardware Constraints (Soldered Inkplate 2)
 
-Build PlatformIO firmware that wakes the soldered Inkplate 2, fetches `GET /api/v1/departures?limit=3` from the LAN API, draws the next direct trains from Staniątki to Kraków Główny, and returns to deep sleep.
+Build PlatformIO firmware that wakes the soldered Inkplate 2, fetches `GET /api/v1/departures?limit=2` from the LAN API, draws the next two direct departure times from Staniątki to Kraków Główny, and returns to deep sleep.
 
 Hard constraints:
 
@@ -140,19 +140,19 @@ Notes:
 | `SLEEP_ERROR_S` | `300` | 5 minutes after Wi-Fi, HTTP, or JSON failure. `600` is acceptable; keep `300` for quicker recovery. |
 | `DISPLAY_WIDTH` | `212` | Landscape width. |
 | `DISPLAY_HEIGHT` | `104` | Landscape height. |
-| `MAX_DEPARTURES` | `3` | Firmware always requests `limit=3`. |
+| `MAX_DEPARTURES` | `2` | Firmware always requests `limit=2`. |
 
 ---
 
-## 4. API Contract Consumed (`GET /api/v1/departures?limit=3`)
+## 4. API Contract Consumed (`GET /api/v1/departures?limit=2`)
 
 Request:
 
 ```
-GET {API_BASE_URL}/api/v1/departures?limit=3
+GET {API_BASE_URL}/api/v1/departures?limit=2
 ```
 
-Plain HTTP on the trusted LAN. No auth header. Always send `limit=3`.
+Plain HTTP on the trusted LAN. No auth header. Always send `limit=2`.
 
 ### 4.1 Success body (`200`)
 
@@ -163,7 +163,7 @@ Top-level fields, matching `build_departures_payload()` in `app/departures.py`:
 | `from` | string | Origin station name. Default `Staniątki`. |
 | `to` | string | Destination station name. Default `Kraków Główny`. |
 | `generated_at` | string | ISO-8601 timestamp in `Europe/Warsaw` with numeric offset, seconds precision. Example winter: `2026-12-27T16:52:00+01:00`. Example summer: `...+02:00`. |
-| `departures` | array | Zero to three objects, already sorted by `departure_at` ascending. |
+| `departures` | array | Zero to two objects when `limit=2`, already sorted by `departure_at` ascending. |
 
 Each `departures[]` item:
 
@@ -206,7 +206,7 @@ Example success body:
 
 Empty upcoming list is still `200` with `"departures": []`.
 
-The firmware uses `generated_at`, `departures[].estimated`, `delay_min`, `train_number`, `carrier`, `platform`, `track`, and `cancelled`. `in_minutes` may be ignored or optionally parsed; rendering does not use it. Parse `from`, `to`, `scheduled`, and `departure_at` into the structs for completeness; the default layout does not draw `from` / `to` because the header is the fixed ASCII label in §5.
+The firmware uses `generated_at` plus each kept departure's `estimated`, `delay_min`, and `cancelled`. Ignore `from`, `to`, `train_number`, `carrier`, `scheduled`, `departure_at`, `in_minutes`, `platform`, and `track` for rendering. The screen shows only the departure time and delay/cancellation status.
 
 ### 4.2 Error responses on current `main`
 
@@ -218,7 +218,7 @@ The firmware uses `generated_at`, `departures[].estimated`, `delay_min`, `train_
 | PKP PLK timeout, connection error, non-2xx, or invalid JSON | `503` | `{"error": "upstream_unavailable"}` |
 | `limit` outside `1..10` | `422` | FastAPI validation body |
 
-The firmware always sends `limit=3`, so `422` should not appear in normal operation. Treat every non-2xx status as an API error, including `502`, `503`, and `504` if a proxy or a later API revision returns them. If the body is JSON with an `error` string, keep that string for the serial log. The screen shows `BLAD API <status>` (example: `BLAD API 503`).
+The firmware always sends `limit=2`, so `422` should not appear in normal operation. Treat every non-2xx status as an API error, including `502`, `503`, and `504` if a proxy or a later API revision returns them. If the body is JSON with an `error` string, keep that string for the serial log. The screen shows `BLAD API <status>` (example: `BLAD API 503`).
 
 ### 4.3 HTTP client settings
 
@@ -226,40 +226,29 @@ The firmware always sends `limit=3`, so `422` should not appear in normal operat
 - `HTTPClient::setTimeout(HTTP_READ_TIMEOUT_MS)` → 10 s.
 - One retry only, and only when the first attempt fails to connect (connection refused, connect timeout, or Wi-Fi drop during connect). Do not retry HTTP 4xx/5xx, read timeouts after a connection was established, or JSON parse failures.
 - Never spin in a retry loop. After the single retry fails, apply the §6.2 refresh rule for the error screen and sleep `SLEEP_ERROR_S`.
-- Cap the response body at 4 KiB. A `limit=3` payload is a few hundred bytes; a larger body is a parse error.
+- Cap the response body at 4 KiB. A `limit=2` payload is a few hundred bytes; a larger body is a parse error.
 
 Parse with ArduinoJson 7 into fixed buffers. Reject the payload when:
 
 - the root is not an object
 - `generated_at` is missing or shorter than 16 characters
 - `departures` is missing or not an array
-- a kept departure is missing `estimated`, `train_number`, `delay_min`, or `cancelled`
+- a kept departure is missing `estimated`, `delay_min`, or `cancelled`
 
-`platform` / `track` JSON `null` become empty C strings and `has_platform` / `has_track` = false. Ignore extra JSON keys. Keep at most the first three array elements.
+Ignore extra JSON keys, including `train_number`, `carrier`, `platform`, `track`, and `in_minutes`. Keep at most the first two array elements.
 
 Suggested structs:
 
 ```cpp
 struct Departure {
-    char train_number[12];
-    char carrier[12];
-    char scheduled[6];
     char estimated[6];
-    char departure_at[32];
     int delay_min;
-    int in_minutes;  // optional; unused by the display
-    char platform[8];
-    char track[8];
-    bool has_platform;
-    bool has_track;
     bool cancelled;
 };
 
 struct DeparturesResponse {
-    char from_station[32];
-    char to_station[32];
     char generated_at[32];
-    Departure items[3];
+    Departure departures[2];
     int count;
 };
 ```
@@ -270,45 +259,40 @@ Extract the header clock as `generated_at[11..15]` (`HH:MM`). Extract the hour a
 
 ## 5. Display Layout (212 × 104 px, Black / White / Red)
 
-Use the default Adafruit GFX 5×7 font. Size 1 occupies 6×8 px per character, size 2 occupies 12×16, size 3 occupies 18×24. Keep every glyph inside `x=0..211`, `y=0..103`. Background is `INKPLATE2_WHITE`. Call `setTextWrap(false)`.
+Use the default Adafruit GFX 5×7 font. Size 1 occupies 6×8 px per character, size 2 occupies 12×16, size 4 occupies 24×32. Keep every glyph inside `x=0..211`, `y=0..103`. Background is `INKPLATE2_WHITE`. Call `setTextWrap(false)`.
 
-Readable from 1–2 meters: the next departure time is size 3; secondary rows are size 1.
+The screen shows only departure times and delay/cancellation status. Do not draw carrier, train number, platform, track, or `in_minutes`.
 
-### 5.1 Header bar (`y: 0..16`)
+Readable from 1–2 meters: train #1 uses size 4; train #2 uses size 2.
 
-- Left, size 1, black, cursor `(2, 4)`: `STANIATKI -> KRAKOW`
-- Right, size 1, black: `HH:MM` from `generated_at`, right-aligned with 2 px margin (`x = 212 - 2 - 5*6 = 180`, `y = 4`). This clock is the last screen refresh time. It is drawn only when `display.display()` runs, and it is not part of the RTC content hash.
-- Thin black horizontal divider: `drawFastHLine(0, 16, 212, INKPLATE2_BLACK)`
+### 5.1 Header bar (`y: 0..14`)
 
-### 5.2 Primary next train (`y: 20..60`)
+- Left, size 1, black, cursor `(2, 3)`: `STANIATKI -> KRAKOW`
+- Right, size 1, black: last-refresh `HH:MM` from `generated_at`, right-aligned with 2 px margin (`x = 212 - 2 - 5*6 = 180`, `y = 3`). Draw this clock only when `display.display()` runs. It is not part of the RTC content hash.
+- Thin black horizontal divider: `drawFastHLine(0, 14, 212, INKPLATE2_BLACK)`
+
+### 5.2 Train #1, nearest (`y: 18..62`)
 
 Applies to `departures[0]`.
 
-The screen does not render `in_minutes`. There is no `za XXm` countdown and no `TERAZ` label.
-
-- Large time: `estimated` (example `08:14`), size 3, cursor `(2, 22)`. Color `INKPLATE2_BLACK` when on time and not cancelled. Color `INKPLATE2_RED` when `cancelled == true` or `delay_min > 0`. Early trains (`delay_min < 0`) stay black.
-- Right side, size 2:
-  - If `cancelled`: red `ODWOLANY`
-  - Else if `delay_min > 0`: red badge `+Xm`
+- Large time: `estimated` (example `08:14`), `setTextSize(4)`, cursor `(2, 22)`. Width is 120 px, height 32 px, so the glyphs occupy `x=2..121`, `y=22..53`. Color `INKPLATE2_BLACK` when on time and not cancelled. Color `INKPLATE2_RED` when `cancelled == true` or `delay_min > 0`. Early trains (`delay_min < 0`) stay black.
+- Status beside the time, right-aligned with a 2 px margin, vertically centered on the large time:
+  - If `cancelled`: red `ODWOLANY` at size 1, cursor `(162, 34)`. Size 1 is required here: size 2 `ODWOLANY` is 96 px wide and would collide with the size-4 time.
+  - Else if `delay_min > 0`: red `+Xm` at size 2. Example `+5m` is 36 px wide, cursor `(174, 30)`.
   - Else: leave the right side empty
-- Sub-line, size 1, black, `y = 50`: transliterated `carrier` + space + `train_number` (example `KML 43312`). If `carrier` is empty, draw `train_number` only.
-- If `platform` or `track` is present, append a compact token: `P1/T2` when both exist, `P1` when only platform exists, `T2` when only track exists.
+- `setTextSize(5)` is allowed for the large time only if the status token still fits with zero clipping. Default to size 4.
 
-If the combined sub-line is wider than 208 px, drop the platform/track token first, then truncate `train_number`.
+### 5.3 Train #2, next (`y: 66..102`)
 
-### 5.3 Next 2 trains (`y: 66..102`)
+Applies to `departures[1]` when `count >= 2`.
 
-Two compact size-1 rows at `y = 70` and `y = 86`. Each row shows `estimated`, `train_number`, and a status token when needed. Do not draw `in_minutes`.
+- Time: `estimated`, `setTextSize(2)`, cursor `(2, 74)`. Width is 60 px, height 16 px. Same black/red rule as train #1.
+- Status beside the time, size 2, right-aligned with a 2 px margin:
+  - If `cancelled`: red `ODW`, cursor `(174, 74)`
+  - Else if `delay_min > 0`: red `+Xm`
+  - Else: leave the right side empty
 
-- on time: `estimated` and `train_number` in black
-- delayed (`delay_min > 0` and not cancelled): red `+Xm`
-- cancelled: red `ODW`
-
-Example on-time row: `17:40  43320`  
-Example delayed row: `17:03  +5m  43312` with `+5m` in red  
-Example cancelled row: `17:10  ODW  43314` with `ODW` in red
-
-If fewer than three departures exist, leave unused rows blank. Draw a thin divider at `y = 64` between the primary block and these rows.
+If only one departure exists, leave the train #2 band blank. If `count == 0`, use the empty screen in §5.4.
 
 ### 5.4 Edge states
 
@@ -323,7 +307,7 @@ The first failed fetch replaces the previous departure frame so a stale board is
 
 ### 5.5 Polish diacritics
 
-The default Adafruit GFX font is ASCII-only. Transliterate every drawn string that can contain UTF-8 Polish letters, including `carrier` (`KMŁ` → `KML`) and any future use of `from` / `to`.
+The default Adafruit GFX font is ASCII-only. The 2-train layout draws ASCII UI strings and `"HH:MM"` times. Still run every drawn string through the transliteration helper so any future non-ASCII text cannot produce missing-glyph boxes.
 
 | UTF-8 | ASCII |
 | --- | --- |
@@ -351,7 +335,7 @@ UI strings in this plan are already ASCII (`Brak pociagow`, `ODWOLANY`, `BLAD PO
 1. `Serial.begin(115200)`
 2. `display.begin()`, confirm 212×104
 3. Connect Wi-Fi (static IP first when `USE_STATIC_IP` is 1)
-4. `GET /api/v1/departures?limit=3`
+4. `GET /api/v1/departures?limit=2`
 5. Parse JSON
 6. Compute the content hash and decide whether to refresh
 7. Draw and call `display.display()` only when a refresh is required
@@ -376,15 +360,16 @@ Keep in `RTC_DATA_ATTR`:
 Hash the rendered content with FNV-1a 32-bit over a canonical ASCII string:
 
 - `screen_kind`
-- for each of the up to 3 departures: `estimated`, `delay_min`, `cancelled`, `train_number`, `platform`, `track`
+- departure `count`
+- for each of the up to 2 departures: `estimated`, `delay_min`, `cancelled`
 - for an error screen: the error kind and HTTP status
 
-Leave `generated_at`, the header `HH:MM`, and `in_minutes` out of the hash. Those values change on every successful fetch even when the visible train summary is unchanged. Because `in_minutes` is not drawn, an unchanged hash means the panel already shows the correct frame. The header clock then stays at the last actual refresh, which is the intended meaning of that field.
+Leave `generated_at` and the header `HH:MM` out of the hash. Those values change on every successful fetch even when the visible times are unchanged. An unchanged hash means the panel already shows the correct frame. The header clock then stays at the last actual refresh, which is the intended meaning of that field.
 
 Refresh rules, applied **day and night**:
 
 - Cold boot (`rtc_ready == 0`): always draw.
-- `screen_kind` or content hash differs from the previous cycle: always draw. This covers a departed train, a delay change, a cancellation change, a platform/track change, and a switch between departures, empty, and error screens.
+- `screen_kind` or content hash differs from the previous cycle: always draw. This covers a departed train, a count change, a delay change, a cancellation change, and a switch between departures, empty, and error screens.
 - Error recovery (previous kind was error, current kind is success or empty): always draw.
 - Repeated identical error (same error kind and status as the previous cycle): skip `display.display()`.
 - Matching `screen_kind` and hash: skip `display.display()`.
@@ -429,15 +414,14 @@ The official library example `Inkplate2_Hello_World` is an acceptable smoke sket
 
 JSON parsing:
 
-- normal on-time payload with three departures
-- delayed departure (`delay_min > 0`, `estimated` ≠ `scheduled`)
+- normal on-time payload with two departures; parsed struct keeps only `estimated`, `delay_min`, and `cancelled`
+- delayed departure (`delay_min > 0`)
 - cancelled departure (`cancelled: true`)
 - empty `departures: []`
-- `platform` / `track` JSON `null`
+- one departure only (`count == 1`)
 - malformed JSON, missing `generated_at`, missing `departures`
-- extra unknown keys ignored
-- missing `in_minutes` still accepted
-- more than three array items truncated to three
+- extra unknown keys ignored, including `train_number`, `carrier`, `platform`, `track`, and `in_minutes`
+- more than two array items truncated to two
 
 Polish → ASCII:
 
@@ -455,22 +439,22 @@ Sleep interval:
 
 Content hash and skip-refresh:
 
-- two payloads that differ only in `generated_at` and `in_minutes` produce the same hash
-- changing `estimated`, `delay_min`, `cancelled`, `train_number`, `platform`, or `track` changes the hash
+- two payloads that differ only in `generated_at`, `in_minutes`, `train_number`, `carrier`, `platform`, or `track` produce the same hash
+- changing `count`, `estimated`, `delay_min`, or `cancelled` changes the hash
 - matching `screen_kind` and hash → skip refresh, including during active hours
 - cold boot, hash/kind change, or error recovery → refresh
 - repeated identical error kind/status → skip refresh
 
 ### Step 3: Live end-to-end test
 
-1. Confirm the Proxmox LXC API: `curl -sS "http://<lxc-ip>:8000/api/v1/departures?limit=3"`
+1. Confirm the Proxmox LXC API: `curl -sS "http://<lxc-ip>:8000/api/v1/departures?limit=2"`
 2. Set `API_BASE_URL` to `http://<lxc-ip>:8000` in `secrets.h`. Use the 2.4 GHz SSID.
 3. `pio run -e inkplate2 -t upload` and open the serial monitor at 115200.
 4. On the physical panel, verify:
-   - header `STANIATKI -> KRAKOW` and the `generated_at` clock from the last actual refresh
-   - primary `estimated` time, carrier/train, platform/track when present, and no `za XXm` / `TERAZ`
-   - red time and `+Xm` on a delayed train
-   - red `ODWOLANY` / `ODW` on a cancelled train
+   - header `STANIATKI -> KRAKOW` and the last-refresh `HH:MM`
+   - train #1 large `estimated` time, with red `+Xm` or size-1 `ODWOLANY` beside it when needed, and no clipping at 212 px
+   - train #2 smaller `estimated` time, with red `+Xm` or `ODW` beside it when needed
+   - no carrier, train number, platform, track, or `in_minutes` on screen
    - `Brak pociagow` when the API returns an empty list
    - `BLAD POLACZENIA` with the API stopped or the SSID wrong, then a new wake about 5 minutes later
    - a second identical error wake that does not flicker the panel
@@ -493,9 +477,9 @@ Firmware implementation is done only when all of the following are true:
 - [ ] `pio test -e native` passes the cases in Step 2.
 - [ ] `pio run -e inkplate2` builds with the pinned pioarduino platform and Inkplate library `11.2.1`.
 - [ ] The board uploads over CH340C and the serial monitor works at 115200.
-- [ ] Live `GET /api/v1/departures?limit=3` renders on the 212×104 panel with the layout in §5.
-- [ ] Polish carrier/station text never draws missing-glyph boxes.
+- [ ] Live `GET /api/v1/departures?limit=2` renders on the 212×104 panel with the layout in §5.
+- [ ] The panel shows only the two `estimated` times plus delay/cancellation status. Carrier, train number, platform, track, and `in_minutes` stay off screen.
+- [ ] Train #1 status text, including `ODWOLANY`, fits inside 212 px with zero clipping.
 - [ ] Wi-Fi is disconnected before deep sleep. Error paths sleep 5 minutes and do not retry in a tight loop.
-- [ ] The panel never draws `in_minutes` (`za XXm` / `TERAZ`).
 - [ ] Day and night, matching `screen_kind` and content hash skip `display.display()`. Cold boot, hash/kind change, and error recovery redraw. Repeated identical errors skip redraw.
 - [ ] `PLK_API_KEY` is unused by the firmware and remains only on the API host.
