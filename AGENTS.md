@@ -6,22 +6,25 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
 - Route (initial scope): Staniątki -> Kraków Główny only, direct trains only.
 - Timezone: `Europe/Warsaw`.
 - Target runtime: Proxmox LXC container (`systemd` or container), with Docker maintained for frictionless local runs.
+- Implementation spec: follow `docs/api-plan.md`. That document is the source of truth for the v1 HTTP contract, PKP PLK integration, tests, and Definition of Done.
 
 ## Tech Stack
-- **API**: Python with **FastAPI** + **uvicorn**.
-- **Storage**: File-based **SQLite** (path configurable via environment variable; never commit database files to git).
-- **Local runtime**: Maintain a working `Dockerfile` (and `docker-compose.yml` when helpful) so the service can be built and started locally out of the box. Keep Docker files in sync with any dependency or configuration changes.
+- **API**: Python 3.12 with **FastAPI** + **uvicorn**.
+- **Python tooling**: **uv** for project, dependency, and environment management. Use `pyproject.toml` + `uv.lock`. Install with `uv sync`. Run tools with `uv run` (`uv run pytest`, `uv run uvicorn ...`). Use `uv` inside the `Dockerfile` as well.
+- **Storage / caching**: **no caching and no database (SQLite) in v1**. Every `/api/v1/departures` request fetches live data directly from PKP PLK. SQLite and caching may be added later if rate limits or wake-time constraints require them.
+- **Local runtime**: Maintain a working `Dockerfile` and `docker-compose.yml` so the service can be built and started locally out of the box. Keep Docker files in sync with any dependency or configuration changes.
 
 ## Code Style & Simplicity
 - Prioritize readability and clarity over cleverness. Anyone opening a file should understand it quickly.
 - Keep the structure flat and minimal. Avoid unnecessary layers, factories, or premature abstractions.
 - Design from the JSON contract outward: payloads must stay small, flat, and deterministic for an ESP32 client with short wake windows.
-- Use short upstream timeouts, local caching (to avoid hitting PKP PLK rate limits and keep ESP32 wake time short), clear HTTP error responses, and a `/health` endpoint.
+- Use short upstream timeouts, clear HTTP error responses, and a `/health` endpoint.
+- v1 always returns live upstream data. Do not add a `stale` field, response cache, or local persistence.
 
 ## Testing
-- Prioritize **integration tests** covering the core behavior of the system: HTTP endpoints, JSON contract, SQLite persistence/caching, direct-train filtering, timezone handling, and key edge cases (delays from `/api/v1/operations`, no remaining trains late at night, upstream errors/timeouts).
+- Prioritize **integration tests** covering the core behavior of the system: HTTP endpoints, JSON contract, direct-train filtering, timezone handling, and key edge cases (delays from `/api/v1/operations`, cancelled trains, no remaining trains late at night, upstream errors/timeouts).
 - Skip low-value unit tests for trivial helpers or internal implementation details. Test observable behavior at the HTTP boundary (stubbing only the external PKP PLK HTTP calls in automated tests).
-- Before considering a change done, run the test suite and verify the running server with real HTTP requests (`curl`).
+- Before considering a change done, run the test suite with `uv run pytest` and verify the running server with real HTTP requests (`curl`).
 
 ## Configuration & Secrets
 - Configure the service via environment variables (or an external `.env` file outside the repo in production).
@@ -30,4 +33,38 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
 
 ## Repo Notes
 - Keep dependencies minimal so the service installs cleanly and starts fast in both Docker and LXC.
-- Update this file with exact run/test/Docker commands and directory layout once the initial project scaffold is in place.
+- Manage the virtualenv and lockfile with uv only. Commit `uv.lock`. Do not introduce Poetry, pip-tools, or a hand-maintained `requirements.txt` unless there is a later explicit decision to change tooling.
+- Planned v1 layout (created during implementation, not in the planning PR):
+
+```
+.
+├── AGENTS.md
+├── README.md
+├── docs/api-plan.md
+├── pyproject.toml
+├── uv.lock
+├── .python-version
+├── .env.example
+├── .gitignore
+├── Dockerfile
+├── docker-compose.yml
+├── app/
+│   ├── __init__.py
+│   ├── main.py
+│   ├── config.py
+│   ├── plk_client.py
+│   └── departures.py
+└── tests/
+    └── test_api.py
+```
+
+- Local commands after the scaffold exists:
+
+```
+uv sync
+uv run pytest
+uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
+docker compose up --build
+curl -sS http://127.0.0.1:8000/health
+curl -sS "http://127.0.0.1:8000/api/v1/departures?limit=3"
+```
