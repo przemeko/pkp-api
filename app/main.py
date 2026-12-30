@@ -36,12 +36,16 @@ def _client_ip(request: Request) -> str:
     return "-"
 
 
-def _user_agent(request: Request) -> str:
+def incoming_user_agent(request: Request) -> str | None:
     raw = request.headers.get("user-agent")
     if raw is None:
-        return "-"
+        return None
     cleaned = _sanitize_log_value(raw).strip()
-    return cleaned or "-"
+    return cleaned or None
+
+
+def _user_agent(request: Request) -> str:
+    return incoming_user_agent(request) or "-"
 
 
 _configure_logging()
@@ -76,7 +80,9 @@ def health() -> dict:
 
 
 @app.get("/api/v1/departures")
-async def departures(limit: int = Query(default=3, ge=1, le=10)):
+async def departures(
+    request: Request, limit: int = Query(default=3, ge=1, le=10)
+):
     if not settings.has_api_key:
         return JSONResponse(status_code=503, content={"error": "missing_api_key"})
 
@@ -89,6 +95,7 @@ async def departures(limit: int = Query(default=3, ge=1, le=10)):
             settings,
             today.isoformat(),
             tomorrow.isoformat(),
+            incoming_user_agent(request),
         )
     except UpstreamError:
         return JSONResponse(

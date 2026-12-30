@@ -22,6 +22,7 @@ Run the API without Docker:
 
 ```
 export PLK_API_KEY=...   # real key, never commit
+export PLK_LOG_DB_PATH=./data/plk_logs.db
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 

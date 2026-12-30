@@ -1,6 +1,6 @@
 # PKP API v1 — Cursor implementation plan
 
-This document is the executable specification for v1. Implement it as written. Do not add caching, SQLite, extra routes, or extra response fields unless this plan says so.
+This document is the executable specification for v1. Implement it as written. Do not add caching, extra routes, or extra response fields unless this plan says so. SQLite is allowed only for the upstream PLK call log described in §10.
 
 Verified against PKP PLK OpenAPI `v1.4.2` (`https://pdp-api.plk-sa.pl/swagger/v1/swagger.json`) on 2026-12-27.
 
@@ -17,7 +17,7 @@ Hard scope for v1:
 - Timezone: `Europe/Warsaw`.
 - Route: Staniątki (`stationId=79632`) → Kraków Główny (`stationId=80416`) only.
 - Direct trains only. A connecting journey is out of scope.
-- **Live queries on every request.** No in-memory cache, no HTTP cache, no SQLite, no file persistence, no `stale` field.
+- **Live queries on every request.** No in-memory cache, no HTTP cache, no departures cache, no `stale` field. SQLite stores only a log of upstream PLK calls.
 - Minimal, flat, readable codebase. No repository/service/factory layers.
 - Docker (`Dockerfile` + `docker-compose.yml`) for local runs. Production target remains a Proxmox LXC, but v1 only needs to run locally and in Docker.
 
@@ -26,7 +26,7 @@ Out of scope for v1:
 - Other station pairs, reverse direction, or multi-leg journeys.
 - Authentication of *this* API (the ESP32 calls it on a trusted LAN).
 - Rate-limit dashboards, metrics, or background refresh jobs.
-- SQLite / caching (may be added later if PKP PLK limits or ESP32 wake time require it).
+- Caching of schedules, operations, or `/api/v1/departures` responses.
 
 PKP PLK Basic keys are limited (100 requests/hour, 1000/day). Each `/api/v1/departures` call makes at least two upstream requests (`schedules` + `operations`, plus extra `operations` pages if needed). That is accepted for v1 because the owner asked for exact live data.
 
@@ -48,14 +48,16 @@ Create exactly this layout. One responsibility per file:
 | `app/__init__.py` | Marks `app` as a package. Keep it empty or with a one-line docstring. |
 | `app/config.py` | Read environment variables, apply defaults, expose a small settings object. |
 | `app/plk_client.py` | HTTP client for PKP PLK: auth header, timeouts, schedules fetch, paginated operations fetch, error mapping. |
+| `app/plk_logs.py` | Persist one SQLite row per upstream PLK HTTP response. Never fail the API if the write fails. |
 | `app/departures.py` | Join schedules + operations, filter direct trains, compute delay fields, sort, slice to `limit`. |
 | `app/main.py` | FastAPI app, `/health`, `/api/v1/departures`, request validation, error responses. |
 | `tests/test_api.py` | Integration tests against the FastAPI app with stubbed PKP PLK HTTP. |
+| `tests/test_plk_logs.py` | Integration tests that upstream PLK calls are stored in SQLite. |
 | `AGENTS.md` | Agent / contributor conventions (already present; keep in sync). |
 | `docs/api-plan.md` | This specification. |
 | `README.md` | Short human overview. Update it with the same local run commands as this plan. |
 
-Do **not** add `requirements.txt`, Poetry files, SQLite modules, cache modules, or extra packages such as `app/services/` or `app/models/`.
+Do **not** add `requirements.txt`, Poetry files, cache modules, an ORM, or extra packages such as `app/services/` or `app/models/`. The only SQLite module is `app/plk_logs.py`.
 
 Suggested runtime dependencies (keep the list this small unless a listed library is missing a needed feature):
 
@@ -85,6 +87,7 @@ Read configuration once at process start from the environment. Support a local `
 | `TO_STATION_ID` | no | `80416` | Kraków Główny. Integer. |
 | `FROM_STATION_NAME` | no | `Staniątki` | Copied into response field `from`. |
 | `TO_STATION_NAME` | no | `Kraków Główny` | Copied into response field `to`. |
+| `PLK_LOG_DB_PATH` | no | `/var/lib/pkp-api/plk_logs.db` | SQLite file for the upstream PLK call log. |
 
 `.env.example` must contain placeholders only:
 
@@ -96,6 +99,7 @@ FROM_STATION_ID=79632
 TO_STATION_ID=80416
 FROM_STATION_NAME=Staniątki
 TO_STATION_NAME=Kraków Główny
+PLK_LOG_DB_PATH=/var/lib/pkp-api/plk_logs.db
 ```
 
 Rules:
@@ -626,6 +630,32 @@ Cursor is done only when all of the following are true:
 - [ ] `curl -sS http://127.0.0.1:8000/health` returns `200` `{"status":"ok"}`.
 - [ ] Live `curl -sS "http://127.0.0.1:8000/api/v1/departures?limit=3"` with a real `PLK_API_KEY` returns `200` and JSON matching §4.2.
 - [ ] `PLK_API_KEY` is absent from git, logs, and example files (placeholder only in `.env.example`).
-- [ ] No SQLite file, cache layer, or `stale` field exists in v1.
+- [ ] No departures cache, response cache, or `stale` field exists. SQLite is used only for the `plk_logs` upstream call log.
 - [ ] `uv.lock` is committed.
 - [ ] `AGENTS.md` still matches the implemented commands and layout.
+
+---
+
+## 10. Upstream PLK call log
+
+Every HTTP response from PKP PLK (`/api/v1/schedules` and each `/api/v1/operations` page) is recorded in SQLite at `PLK_LOG_DB_PATH`. This is a call log only. Departures responses still come from live upstream calls.
+
+Timeouts and connection errors produce no HTTP response, so they are **not** inserted. Non-2xx responses, including `429`, **are** inserted, then mapped to `503` `{"error": "upstream_unavailable"}` as usual.
+
+A SQLite or filesystem error while writing a row is logged as a warning and must not change the API status or body. Outbound request headers and `PLK_API_KEY` are never stored. The stored `user_agent` is the incoming client `User-Agent` of the `/api/v1/departures` request that triggered the upstream call, not the outbound httpx User-Agent.
+
+Table `plk_logs`:
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | INTEGER PRIMARY KEY | Row id. |
+| `requested_at` | INTEGER | Unix epoch seconds in UTC (`int(time.time())`). |
+| `endpoint` | TEXT | `schedules` or `operations`. |
+| `http_status` | INTEGER | Upstream HTTP status. |
+| `hourly_limit` | INTEGER | `X-RateLimit-Hourly-Limit`, or NULL if missing or not an integer. |
+| `hourly_remaining` | INTEGER | `X-RateLimit-Hourly-Remaining`, or NULL if missing or not an integer. |
+| `daily_limit` | INTEGER | `X-RateLimit-Daily-Limit`, or NULL if missing or not an integer. |
+| `daily_remaining` | INTEGER | `X-RateLimit-Daily-Remaining`, or NULL if missing or not an integer. |
+| `user_agent` | TEXT | Incoming client `User-Agent`, with `\r`/`\n` replaced by spaces. NULL if absent or blank. |
+
+Index: `requested_at`.

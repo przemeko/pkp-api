@@ -67,6 +67,7 @@ FROM_STATION_ID=79632
 TO_STATION_ID=80416
 FROM_STATION_NAME=Staniątki
 TO_STATION_NAME=Kraków Główny
+PLK_LOG_DB_PATH=/var/lib/pkp-api/plk_logs.db
 EOF
 chown root:pkp-api /etc/pkp-api.env
 chmod 640 /etc/pkp-api.env
@@ -104,3 +105,17 @@ curl -sS "http://<lxc-ip>:8000/api/v1/departures?limit=1"
 ```
 
 Expected `/health` body: `{"status":"ok"}`. A missing or blank `PLK_API_KEY` still leaves `/health` at `200`; `/api/v1/departures` then returns `503` `{"error":"missing_api_key"}`.
+
+The systemd unit sets `ProtectSystem=strict` and `StateDirectory=pkp-api`, which creates writable `/var/lib/pkp-api` owned by `pkp-api`. Upstream PLK calls are stored in `/var/lib/pkp-api/plk_logs.db` (`PLK_LOG_DB_PATH`). `ExecStart` uses `--no-access-log` because the app already logs each request.
+
+Inspect recent upstream calls:
+
+```bash
+sqlite3 /var/lib/pkp-api/plk_logs.db "SELECT datetime(requested_at, 'unixepoch', 'localtime') AS requested_at, endpoint, http_status, hourly_remaining, daily_remaining, user_agent FROM plk_logs ORDER BY id DESC LIMIT 20;"
+```
+
+Hourly call counts and remaining quota:
+
+```bash
+sqlite3 /var/lib/pkp-api/plk_logs.db "SELECT requested_at/3600*3600 AS hour, COUNT(*), MIN(hourly_remaining) FROM plk_logs GROUP BY 1;"
+```

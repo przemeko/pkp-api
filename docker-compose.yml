@@ -2,5 +2,9 @@ services:
   api:
     build: .
     env_file: .env
+    environment:
+      PLK_LOG_DB_PATH: /data/plk_logs.db
+    volumes:
+      - ./data:/data
     ports:
       - "8000:8000"

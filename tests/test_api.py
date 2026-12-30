@@ -12,7 +12,6 @@ import respx
 from httpx import ASGITransport, AsyncClient
 
 from app import main
-from app.config import settings
 
 WARSAW = ZoneInfo("Europe/Warsaw")
 BASE_URL = "https://pdp-api.plk-sa.pl"
@@ -167,7 +166,7 @@ def _assert_key_absent(response: httpx.Response) -> None:
 async def test_health_ok_without_api_key(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(main, "settings", replace(settings, plk_api_key=""))
+    monkeypatch.setattr(main, "settings", replace(main.settings, plk_api_key=""))
     response = await client.get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
@@ -554,7 +553,7 @@ async def test_invalid_json(client: AsyncClient) -> None:
 async def test_missing_api_key_does_not_call_upstream(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(main, "settings", replace(settings, plk_api_key=""))
+    monkeypatch.setattr(main, "settings", replace(main.settings, plk_api_key=""))
     with respx.mock(assert_all_mocked=False, assert_all_called=False) as router:
         schedules = router.get(f"{BASE_URL}/api/v1/schedules").mock(
             return_value=httpx.Response(200, json={"routes": []})
