@@ -7,12 +7,13 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
 - Timezone: `Europe/Warsaw`.
 - Target runtime: Proxmox LXC container (`systemd` or container), with Docker maintained for frictionless local runs.
 - Implementation spec: follow `docs/api-plan.md`. That document is the source of truth for the v1 HTTP contract, PKP PLK integration, tests, and Definition of Done.
+- Timetable-change monitoring spec: follow `docs/timetable-changes-plan.md`.
 - Firmware spec: follow `docs/firmware-plan.md` for the Inkplate 2 PlatformIO client.
 
 ## Tech Stack
 - **API**: Python 3.12 with **FastAPI** + **uvicorn**.
 - **Python tooling**: **uv** for project, dependency, and environment management. Use `pyproject.toml` + `uv.lock`. Install with `uv sync`. Run tools with `uv run` (`uv run pytest`, `uv run uvicorn ...`). Use `uv` inside the `Dockerfile` as well.
-- **Storage / caching**: **no caching of departures data**. Every `/api/v1/departures` request fetches live data directly from PKP PLK. SQLite is allowed **only** for logging upstream PLK calls (`plk_logs`); do not cache schedules, operations, or API responses.
+- **Storage / caching**: **no caching of departures data**. Every `/api/v1/departures` request fetches live data directly from PKP PLK. SQLite stores the upstream PLK call log (`plk_logs`) and, for monitoring only, timetable snapshots used by the daily watch job and `GET /api/v1/timetable-changes/next`; do not cache schedules, operations, or API responses, and do not serve snapshots as departures.
 - **Local runtime**: Maintain a working `Dockerfile` and `docker-compose.yml` so the service can be built and started locally out of the box. Keep Docker files in sync with any dependency or configuration changes.
 
 ## Code Style & Simplicity
@@ -20,7 +21,7 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
 - Keep the structure flat and minimal. Avoid unnecessary layers, factories, or premature abstractions.
 - Design from the JSON contract outward: payloads must stay small, flat, and deterministic for an ESP32 client with short wake windows.
 - Use short upstream timeouts, clear HTTP error responses, and a `/health` endpoint.
-- v1 always returns live upstream data. Do not add a `stale` field, response cache, or local persistence of departures. SQLite may store only a log of upstream PLK calls.
+- v1 always returns live upstream data. Do not add a `stale` field, response cache, or local persistence of departures. SQLite may store the PLK call log and timetable-watch snapshots (monitoring only).
 
 ## Testing
 - Prioritize **integration tests** covering the core behavior of the system: HTTP endpoints, JSON contract, direct-train filtering, timezone handling, and key edge cases (delays from `/api/v1/operations`, cancelled trains, no remaining trains late at night, upstream errors/timeouts).
@@ -47,6 +48,7 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
 ├── AGENTS.md
 ├── README.md
 ├── docs/api-plan.md
+├── docs/timetable-changes-plan.md
 ├── docs/firmware-plan.md
 ├── pyproject.toml
 ├── uv.lock
