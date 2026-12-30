@@ -67,6 +67,7 @@ FROM_STATION_ID=79632
 TO_STATION_ID=80416
 FROM_STATION_NAME=Staniątki
 TO_STATION_NAME=Kraków Główny
+RATE_LIMIT_DB_PATH=/var/lib/pkp-api/plk_rate_limits.db
 EOF
 chown root:pkp-api /etc/pkp-api.env
 chmod 640 /etc/pkp-api.env
@@ -104,3 +105,11 @@ curl -sS "http://<lxc-ip>:8000/api/v1/departures?limit=1"
 ```
 
 Expected `/health` body: `{"status":"ok"}`. A missing or blank `PLK_API_KEY` still leaves `/health` at `200`; `/api/v1/departures` then returns `503` `{"error":"missing_api_key"}`.
+
+The systemd unit sets `ProtectSystem=strict` and `StateDirectory=pkp-api`, which creates writable `/var/lib/pkp-api` owned by `pkp-api`. Upstream rate-limit headers are stored in `/var/lib/pkp-api/plk_rate_limits.db` (`RATE_LIMIT_DB_PATH`). `ExecStart` uses `--no-access-log` because the app already logs each request.
+
+Inspect recent quota usage:
+
+```bash
+sqlite3 /var/lib/pkp-api/plk_rate_limits.db "SELECT requested_at, endpoint, http_status, hourly_remaining, daily_remaining FROM plk_rate_limits ORDER BY id DESC LIMIT 20;"
+```

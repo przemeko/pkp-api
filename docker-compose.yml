@@ -2,5 +2,9 @@ services:
   api:
     build: .
     env_file: .env
+    environment:
+      RATE_LIMIT_DB_PATH: /data/plk_rate_limits.db
+    volumes:
+      - ./data:/data
     ports:
       - "8000:8000"

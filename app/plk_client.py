@@ -3,6 +3,7 @@ import asyncio
 import httpx
 
 from app.config import Settings
+from app.rate_limits import record_upstream_rate_limits
 
 
 class UpstreamError(Exception):
@@ -26,11 +27,26 @@ def _list_field(payload: dict, key: str) -> list:
     return value
 
 
-async def _get_json(client: httpx.AsyncClient, path: str, params: dict) -> dict:
+async def _get_json(
+    client: httpx.AsyncClient,
+    settings: Settings,
+    endpoint: str,
+    path: str,
+    params: dict,
+) -> dict:
     try:
         response = await client.get(path, params=params)
     except httpx.RequestError as exc:
+        # Timeouts and connection errors produce no HTTP response, so there
+        # are no rate-limit headers to store. Skip the telemetry row.
         raise UpstreamError("upstream request failed") from exc
+
+    record_upstream_rate_limits(
+        settings.rate_limit_db_path,
+        endpoint,
+        response.status_code,
+        response.headers,
+    )
 
     if response.status_code < 200 or response.status_code > 299:
         raise UpstreamError("upstream returned a non-success status")
@@ -51,6 +67,8 @@ async def fetch_schedules(
 ) -> list:
     payload = await _get_json(
         client,
+        settings,
+        "schedules",
         "/api/v1/schedules",
         {
             "fromStations": str(settings.from_station_id),
@@ -73,6 +91,8 @@ async def fetch_operations(client: httpx.AsyncClient, settings: Settings) -> lis
 
         payload = await _get_json(
             client,
+            settings,
+            "operations",
             "/api/v1/operations",
             {
                 "stations": str(settings.from_station_id),

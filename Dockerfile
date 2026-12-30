@@ -9,6 +9,9 @@ RUN uv sync --frozen --no-dev
 
 COPY app ./app
 
+RUN mkdir -p /data
+ENV RATE_LIMIT_DB_PATH=/data/plk_rate_limits.db
+
 EXPOSE 8000
 
 CMD ["uv", "run", "--frozen", "--no-dev", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

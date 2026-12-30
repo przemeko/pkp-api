@@ -22,6 +22,7 @@ class Settings:
     to_station_id: int
     from_station_name: str
     to_station_name: str
+    rate_limit_db_path: str
 
     @property
     def has_api_key(self) -> bool:
@@ -40,6 +41,9 @@ def load_settings() -> Settings:
         to_station_id=int(_env("TO_STATION_ID", "80416")),
         from_station_name=_env("FROM_STATION_NAME", "Staniątki"),
         to_station_name=_env("TO_STATION_NAME", "Kraków Główny"),
+        rate_limit_db_path=_env(
+            "RATE_LIMIT_DB_PATH", "/var/lib/pkp-api/plk_rate_limits.db"
+        ),
     )
 
 
