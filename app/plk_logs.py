@@ -8,7 +8,7 @@ logger = logging.getLogger("pkp_api")
 WARSAW = ZoneInfo("Europe/Warsaw")
 
 _CREATE_TABLE = """
-CREATE TABLE IF NOT EXISTS plk_rate_limits (
+CREATE TABLE IF NOT EXISTS plk_logs (
     id INTEGER PRIMARY KEY,
     requested_at TEXT NOT NULL,
     endpoint TEXT NOT NULL,
@@ -16,13 +16,14 @@ CREATE TABLE IF NOT EXISTS plk_rate_limits (
     hourly_limit INTEGER,
     hourly_remaining INTEGER,
     daily_limit INTEGER,
-    daily_remaining INTEGER
+    daily_remaining INTEGER,
+    user_agent TEXT
 )
 """
 
 _CREATE_INDEX = """
-CREATE INDEX IF NOT EXISTS idx_plk_rate_limits_requested_at
-ON plk_rate_limits (requested_at)
+CREATE INDEX IF NOT EXISTS idx_plk_logs_requested_at
+ON plk_logs (requested_at)
 """
 
 
@@ -44,13 +45,14 @@ def _header_int(headers: object, name: str) -> int | None:
         return None
 
 
-def record_upstream_rate_limits(
+def record_plk_log(
     db_path: str,
     endpoint: str,
     http_status: int | None,
     headers: object,
+    user_agent: str | None,
 ) -> None:
-    """Insert one telemetry row. Never raises to the caller."""
+    """Insert one upstream-call log row. Never raises to the caller."""
     try:
         parent = os.path.dirname(db_path)
         if parent:
@@ -65,6 +67,7 @@ def record_upstream_rate_limits(
             _header_int(headers, "X-RateLimit-Hourly-Remaining"),
             _header_int(headers, "X-RateLimit-Daily-Limit"),
             _header_int(headers, "X-RateLimit-Daily-Remaining"),
+            user_agent,
         )
 
         connection = sqlite3.connect(db_path)
@@ -73,15 +76,16 @@ def record_upstream_rate_limits(
             connection.execute(_CREATE_INDEX)
             connection.execute(
                 """
-                INSERT INTO plk_rate_limits (
+                INSERT INTO plk_logs (
                     requested_at,
                     endpoint,
                     http_status,
                     hourly_limit,
                     hourly_remaining,
                     daily_limit,
-                    daily_remaining
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    daily_remaining,
+                    user_agent
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 row,
             )
@@ -89,4 +93,4 @@ def record_upstream_rate_limits(
         finally:
             connection.close()
     except (sqlite3.Error, OSError) as exc:
-        logger.warning("failed to record PLK rate-limit headers: %s", exc)
+        logger.warning("failed to record PLK log: %s", exc)

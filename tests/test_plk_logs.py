@@ -77,8 +77,9 @@ def _rows(db_path: str) -> list[sqlite3.Row]:
                     hourly_limit,
                     hourly_remaining,
                     daily_limit,
-                    daily_remaining
-                FROM plk_rate_limits
+                    daily_remaining,
+                    user_agent
+                FROM plk_logs
                 ORDER BY id
                 """
             )
@@ -88,8 +89,8 @@ def _rows(db_path: str) -> list[sqlite3.Row]:
 
 
 @pytest.mark.anyio
-async def test_departures_records_rate_limit_headers(
-    client: AsyncClient, rate_limit_db: str
+async def test_departures_records_plk_log_headers(
+    client: AsyncClient, plk_log_db: str
 ) -> None:
     with respx.mock(assert_all_mocked=False) as router:
         _empty_upstream(router, headers=RATE_LIMIT_HEADERS)
@@ -98,7 +99,7 @@ async def test_departures_records_rate_limit_headers(
     assert response.status_code == 200
     assert "test-key" not in response.text
 
-    rows = _rows(rate_limit_db)
+    rows = _rows(plk_log_db)
     assert len(rows) == 2
     endpoints = {row["endpoint"] for row in rows}
     assert endpoints == {"schedules", "operations"}
@@ -115,8 +116,42 @@ async def test_departures_records_rate_limit_headers(
 
 
 @pytest.mark.anyio
+async def test_incoming_user_agent_is_stored_on_both_rows(
+    client: AsyncClient, plk_log_db: str
+) -> None:
+    with respx.mock(assert_all_mocked=False) as router:
+        _empty_upstream(router, headers=RATE_LIMIT_HEADERS)
+        response = await client.get(
+            "/api/v1/departures",
+            headers={"User-Agent": "Inkplate2/1.0"},
+        )
+
+    assert response.status_code == 200
+    rows = _rows(plk_log_db)
+    assert len(rows) == 2
+    assert {row["user_agent"] for row in rows} == {"Inkplate2/1.0"}
+
+
+@pytest.mark.anyio
+async def test_missing_user_agent_stores_null(
+    client: AsyncClient, plk_log_db: str
+) -> None:
+    with respx.mock(assert_all_mocked=False) as router:
+        _empty_upstream(router, headers=RATE_LIMIT_HEADERS)
+        request = client.build_request("GET", "/api/v1/departures")
+        del request.headers["user-agent"]
+        response = await client.send(request)
+
+    assert response.status_code == 200
+    rows = _rows(plk_log_db)
+    assert len(rows) == 2
+    for row in rows:
+        assert row["user_agent"] is None
+
+
+@pytest.mark.anyio
 async def test_missing_or_garbage_headers_store_nulls(
-    client: AsyncClient, rate_limit_db: str
+    client: AsyncClient, plk_log_db: str
 ) -> None:
     with respx.mock(assert_all_mocked=False) as router:
         router.get(f"{BASE_URL}/api/v1/schedules").mock(
@@ -137,7 +172,7 @@ async def test_missing_or_garbage_headers_store_nulls(
         response = await client.get("/api/v1/departures")
 
     assert response.status_code == 200
-    rows = _rows(rate_limit_db)
+    rows = _rows(plk_log_db)
     assert len(rows) == 2
     for row in rows:
         assert row["hourly_limit"] is None
@@ -148,7 +183,7 @@ async def test_missing_or_garbage_headers_store_nulls(
 
 @pytest.mark.anyio
 async def test_upstream_429_records_row_and_returns_503(
-    client: AsyncClient, rate_limit_db: str
+    client: AsyncClient, plk_log_db: str
 ) -> None:
     with respx.mock(assert_all_mocked=False) as router:
         _empty_upstream(
@@ -168,7 +203,7 @@ async def test_upstream_429_records_row_and_returns_503(
     assert response.json() == {"error": "upstream_unavailable"}
     assert "test-key" not in response.text
 
-    rows = _rows(rate_limit_db)
+    rows = _rows(plk_log_db)
     assert len(rows) == 2
     for row in rows:
         assert row["http_status"] == 429
@@ -187,9 +222,9 @@ async def test_unwritable_db_path_still_returns_200(
 ) -> None:
     blocker = tmp_path / "not-a-directory"
     blocker.write_text("blocked")
-    db_path = str(blocker / "plk_rate_limits.db")
+    db_path = str(blocker / "plk_logs.db")
     monkeypatch.setattr(
-        main, "settings", replace(main.settings, rate_limit_db_path=db_path)
+        main, "settings", replace(main.settings, plk_log_db_path=db_path)
     )
 
     caplog.set_level(logging.WARNING, logger=LOGGER_NAME)
@@ -206,6 +241,6 @@ async def test_unwritable_db_path_still_returns_200(
         if record.name == LOGGER_NAME and record.levelno >= logging.WARNING
     ]
     assert warnings
-    assert any("failed to record PLK rate-limit headers" in message for message in warnings)
+    assert any("failed to record PLK log" in message for message in warnings)
     assert all("test-key" not in message for message in warnings)
     assert all("X-API-Key" not in message for message in warnings)

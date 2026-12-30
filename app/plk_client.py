@@ -3,7 +3,7 @@ import asyncio
 import httpx
 
 from app.config import Settings
-from app.rate_limits import record_upstream_rate_limits
+from app.plk_logs import record_plk_log
 
 
 class UpstreamError(Exception):
@@ -33,19 +33,21 @@ async def _get_json(
     endpoint: str,
     path: str,
     params: dict,
+    user_agent: str | None,
 ) -> dict:
     try:
         response = await client.get(path, params=params)
     except httpx.RequestError as exc:
         # Timeouts and connection errors produce no HTTP response, so there
-        # are no rate-limit headers to store. Skip the telemetry row.
+        # is nothing to store. Skip the log row.
         raise UpstreamError("upstream request failed") from exc
 
-    record_upstream_rate_limits(
-        settings.rate_limit_db_path,
+    record_plk_log(
+        settings.plk_log_db_path,
         endpoint,
         response.status_code,
         response.headers,
+        user_agent,
     )
 
     if response.status_code < 200 or response.status_code > 299:
@@ -64,6 +66,7 @@ async def fetch_schedules(
     settings: Settings,
     date_from: str,
     date_to: str,
+    user_agent: str | None,
 ) -> list:
     payload = await _get_json(
         client,
@@ -78,11 +81,16 @@ async def fetch_schedules(
             "fullRoute": "false",
             "dictionaries": "false",
         },
+        user_agent,
     )
     return _list_field(payload, "routes")
 
 
-async def fetch_operations(client: httpx.AsyncClient, settings: Settings) -> list:
+async def fetch_operations(
+    client: httpx.AsyncClient,
+    settings: Settings,
+    user_agent: str | None,
+) -> list:
     trains: list = []
     page = 1
     while True:
@@ -100,6 +108,7 @@ async def fetch_operations(client: httpx.AsyncClient, settings: Settings) -> lis
                 "pageSize": "1000",
                 "page": str(page),
             },
+            user_agent,
         )
         trains.extend(_list_field(payload, "trains"))
 
@@ -116,6 +125,7 @@ async def fetch_upstream(
     settings: Settings,
     date_from: str,
     date_to: str,
+    user_agent: str | None,
 ) -> tuple[list, list]:
     timeout = httpx.Timeout(settings.plk_timeout_seconds)
     headers = {"X-API-Key": settings.plk_api_key}
@@ -126,8 +136,8 @@ async def fetch_upstream(
     ) as client:
         try:
             schedules, operations = await asyncio.gather(
-                fetch_schedules(client, settings, date_from, date_to),
-                fetch_operations(client, settings),
+                fetch_schedules(client, settings, date_from, date_to, user_agent),
+                fetch_operations(client, settings, user_agent),
             )
         except UpstreamError:
             raise

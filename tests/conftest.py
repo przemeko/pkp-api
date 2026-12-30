@@ -13,9 +13,9 @@ from app.config import settings
 
 
 @pytest.fixture(autouse=True)
-def rate_limit_db(tmp_path, monkeypatch: pytest.MonkeyPatch) -> str:
-    db_path = str(tmp_path / "plk_rate_limits.db")
-    patched = replace(settings, rate_limit_db_path=db_path)
+def plk_log_db(tmp_path, monkeypatch: pytest.MonkeyPatch) -> str:
+    db_path = str(tmp_path / "plk_logs.db")
+    patched = replace(settings, plk_log_db_path=db_path)
     monkeypatch.setattr(main, "settings", patched)
     monkeypatch.setattr("app.config.settings", patched)
     return db_path

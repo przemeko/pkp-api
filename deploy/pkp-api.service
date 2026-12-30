@@ -17,7 +17,7 @@ RestartSec=3
 # Keep hardening compatible with uvicorn and outbound HTTPS to PKP PLK.
 # Managed CPython must live under /opt/uv-python (UV_PYTHON_INSTALL_DIR),
 # because ProtectHome=true hides /root, /home, and /run/user.
-# StateDirectory creates writable /var/lib/pkp-api for the rate-limit SQLite file.
+# StateDirectory creates writable /var/lib/pkp-api for the PLK call-log SQLite file.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

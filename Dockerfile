@@ -10,7 +10,7 @@ RUN uv sync --frozen --no-dev
 COPY app ./app
 
 RUN mkdir -p /data
-ENV RATE_LIMIT_DB_PATH=/data/plk_rate_limits.db
+ENV PLK_LOG_DB_PATH=/data/plk_logs.db
 
 EXPOSE 8000
 

@@ -3,7 +3,7 @@ services:
     build: .
     env_file: .env
     environment:
-      RATE_LIMIT_DB_PATH: /data/plk_rate_limits.db
+      PLK_LOG_DB_PATH: /data/plk_logs.db
     volumes:
       - ./data:/data
     ports:
