@@ -649,7 +649,7 @@ Table `plk_logs`:
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `id` | INTEGER PRIMARY KEY | Row id. |
-| `requested_at` | TEXT | Request time as ISO-8601 in `Europe/Warsaw` with offset. |
+| `requested_at` | INTEGER | Unix epoch seconds in UTC (`int(time.time())`). |
 | `endpoint` | TEXT | `schedules` or `operations`. |
 | `http_status` | INTEGER | Upstream HTTP status. |
 | `hourly_limit` | INTEGER | `X-RateLimit-Hourly-Limit`, or NULL if missing or not an integer. |

@@ -1,16 +1,14 @@
 import logging
 import os
 import sqlite3
-from datetime import datetime
-from zoneinfo import ZoneInfo
+import time
 
 logger = logging.getLogger("pkp_api")
-WARSAW = ZoneInfo("Europe/Warsaw")
 
 _CREATE_TABLE = """
 CREATE TABLE IF NOT EXISTS plk_logs (
     id INTEGER PRIMARY KEY,
-    requested_at TEXT NOT NULL,
+    requested_at INTEGER NOT NULL,
     endpoint TEXT NOT NULL,
     http_status INTEGER,
     hourly_limit INTEGER,
@@ -58,7 +56,7 @@ def record_plk_log(
         if parent:
             os.makedirs(parent, exist_ok=True)
 
-        requested_at = datetime.now(WARSAW).replace(microsecond=0).isoformat()
+        requested_at = int(time.time())
         row = (
             requested_at,
             endpoint,

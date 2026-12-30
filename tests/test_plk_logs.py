@@ -1,9 +1,8 @@
 import logging
 import os
 import sqlite3
+import time
 from dataclasses import replace
-from datetime import datetime
-from zoneinfo import ZoneInfo
 
 os.environ["PLK_API_KEY"] = "test-key"
 os.environ.setdefault("PLK_API_BASE_URL", "https://pdp-api.plk-sa.pl")
@@ -15,7 +14,6 @@ from httpx import ASGITransport, AsyncClient
 
 from app import main
 
-WARSAW = ZoneInfo("Europe/Warsaw")
 BASE_URL = "https://pdp-api.plk-sa.pl"
 LOGGER_NAME = "pkp_api"
 
@@ -104,10 +102,11 @@ async def test_departures_records_plk_log_headers(
     endpoints = {row["endpoint"] for row in rows}
     assert endpoints == {"schedules", "operations"}
 
+    now = int(time.time())
     for row in rows:
-        requested_at = datetime.fromisoformat(row["requested_at"])
-        assert requested_at.tzinfo is not None
-        assert requested_at.utcoffset() == requested_at.astimezone(WARSAW).utcoffset()
+        requested_at = row["requested_at"]
+        assert isinstance(requested_at, int)
+        assert abs(requested_at - now) <= 60
         assert row["http_status"] == 200
         assert row["hourly_limit"] == 100
         assert row["hourly_remaining"] == 89

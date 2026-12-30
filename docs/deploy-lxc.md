@@ -111,5 +111,11 @@ The systemd unit sets `ProtectSystem=strict` and `StateDirectory=pkp-api`, which
 Inspect recent upstream calls:
 
 ```bash
-sqlite3 /var/lib/pkp-api/plk_logs.db "SELECT requested_at, endpoint, http_status, hourly_remaining, daily_remaining, user_agent FROM plk_logs ORDER BY id DESC LIMIT 20;"
+sqlite3 /var/lib/pkp-api/plk_logs.db "SELECT datetime(requested_at, 'unixepoch', 'localtime') AS requested_at, endpoint, http_status, hourly_remaining, daily_remaining, user_agent FROM plk_logs ORDER BY id DESC LIMIT 20;"
+```
+
+Hourly call counts and remaining quota:
+
+```bash
+sqlite3 /var/lib/pkp-api/plk_logs.db "SELECT requested_at/3600*3600 AS hour, COUNT(*), MIN(hourly_remaining) FROM plk_logs GROUP BY 1;"
 ```
