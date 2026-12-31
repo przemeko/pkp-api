@@ -78,7 +78,7 @@ Detection is data-driven. Official dates are a cross-check label, not the detect
 | `app/plk_client.py` | Reuse `fetch_schedules`. Add a schedules-only helper with caller timeout and `user_agent`. |
 | `app/plk_logs.py` | Unchanged. Job calls are logged through the client. |
 | `app/holidays.py` | Polish public-holiday predicate (fixed dates + Easter computus). |
-| `app/data/plk_corrections.json` | Versioned official correction calendar (§7). |
+| `app/data/plk_corrections.json` | Versioned official correction calendar (§7). Root `/data/` stays gitignored for the local Docker volume; `app/data/` is committed. |
 | `app/timetable.py` | Job-side fingerprints, diff, boundary detection, official-date labels, SQLite writes of ready-to-serve rows. Endpoint helpers may only SELECT those rows and serialize. |
 | `app/timetable_watch.py` | CLI: quota gate, horizon scan, detect, persist, exit code. |
 | `app/main.py` | Register both timetable-changes routes. SELECT + serialize only. No PLK, no snapshots, no diff. |
@@ -250,7 +250,7 @@ Example for `today=2026-12-30`, lookback 14, published through 2027-12-11:
 - stop after the first fully empty range that starts after `2027-12-11`
 - probe `2027-12-12..2028-01-11` if not already fetched
 
-A fully empty range **inside** the published window (before any non-empty date has been seen, or a hole) is unexpected: log a warning, keep scanning, do not treat it as end-of-data.
+A fully empty range **inside** the published window (before any non-empty date has been seen, or a hole) is unexpected: log a warning, keep scanning, do not treat it as end-of-data. The implemented stop rule is: after a non-empty date has been seen, a fully empty range whose `dateFrom` is after `last_nonempty_date` ends the forward scan only when `dateFrom` is also after `published_until` from `plk_corrections.json`. An empty range that still starts on or before `published_until` is treated as a hole and the scan continues.
 
 Cap the forward scan at **20** schedule requests per run. If the cap is hit, persist what was fetched, log a warning, and still exit `0` if every issued request succeeded. Normal 2026/27 runs stay near 12–14.
 
@@ -627,7 +627,7 @@ CREATE TABLE IF NOT EXISTS timetable_watch_meta (
 );
 ```
 
-`official_status_json` is an array of `{ "date", "status" }` where `status` is `change_detected` | `no_change_on_official_date` | `outside_horizon`.
+`official_status_json` is an array of `{ "date", "status" }` where `status` is `change_detected` | `no_change_on_official_date` | `outside_horizon`. The job writes one entry per official correction date. `outside_horizon` is used when `last_nonempty_date` is missing or the official date is after `last_nonempty_date`.
 
 ### 9.4 SQLite must still not
 

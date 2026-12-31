@@ -23,6 +23,12 @@ class Settings:
     from_station_name: str
     to_station_name: str
     plk_log_db_path: str
+    timetable_watch_timeout_seconds: float
+    timetable_min_daily_remaining: int
+    timetable_min_hourly_remaining: int
+    timetable_significant_changed: int
+    timetable_stale_after_hours: float
+    timetable_baseline_lookback_days: int
 
     @property
     def has_api_key(self) -> bool:
@@ -42,6 +48,18 @@ def load_settings() -> Settings:
         from_station_name=_env("FROM_STATION_NAME", "Staniątki"),
         to_station_name=_env("TO_STATION_NAME", "Kraków Główny"),
         plk_log_db_path=_env("PLK_LOG_DB_PATH", "/var/lib/pkp-api/plk_logs.db"),
+        timetable_watch_timeout_seconds=float(
+            _env("TIMETABLE_WATCH_TIMEOUT_SECONDS", "20.0")
+        ),
+        timetable_min_daily_remaining=int(_env("TIMETABLE_MIN_DAILY_REMAINING", "100")),
+        timetable_min_hourly_remaining=int(
+            _env("TIMETABLE_MIN_HOURLY_REMAINING", "15")
+        ),
+        timetable_significant_changed=int(_env("TIMETABLE_SIGNIFICANT_CHANGED", "3")),
+        timetable_stale_after_hours=float(_env("TIMETABLE_STALE_AFTER_HOURS", "48")),
+        timetable_baseline_lookback_days=int(
+            _env("TIMETABLE_BASELINE_LOOKBACK_DAYS", "14")
+        ),
     )
 
 

@@ -121,6 +121,31 @@ async def fetch_operations(
         page += 1
 
 
+async def fetch_schedules_only(
+    settings: Settings,
+    date_from: str,
+    date_to: str,
+    user_agent: str | None,
+    timeout_seconds: float,
+) -> list:
+    """Fetch one schedules window. Used by the daily timetable watch job."""
+    timeout = httpx.Timeout(timeout_seconds)
+    headers = {"X-API-Key": settings.plk_api_key}
+    async with httpx.AsyncClient(
+        base_url=settings.plk_api_base_url,
+        headers=headers,
+        timeout=timeout,
+    ) as client:
+        try:
+            return await fetch_schedules(
+                client, settings, date_from, date_to, user_agent
+            )
+        except UpstreamError:
+            raise
+        except Exception as exc:
+            raise UpstreamError("upstream request failed") from exc
+
+
 async def fetch_upstream(
     settings: Settings,
     date_from: str,

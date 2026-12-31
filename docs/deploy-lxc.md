@@ -68,6 +68,12 @@ TO_STATION_ID=80416
 FROM_STATION_NAME=Staniątki
 TO_STATION_NAME=Kraków Główny
 PLK_LOG_DB_PATH=/var/lib/pkp-api/plk_logs.db
+TIMETABLE_WATCH_TIMEOUT_SECONDS=20.0
+TIMETABLE_MIN_DAILY_REMAINING=100
+TIMETABLE_MIN_HOURLY_REMAINING=15
+TIMETABLE_SIGNIFICANT_CHANGED=3
+TIMETABLE_STALE_AFTER_HOURS=48
+TIMETABLE_BASELINE_LOOKBACK_DAYS=14
 EOF
 chown root:pkp-api /etc/pkp-api.env
 chmod 640 /etc/pkp-api.env
@@ -80,7 +86,7 @@ Deploy and enable the unit:
 systemctl enable pkp-api
 ```
 
-`deploy.sh` pulls `main`, runs `uv sync --frozen --no-dev --python-preference only-managed` as `pkp-api` with `UV_PYTHON_INSTALL_DIR=/opt/uv-python`, installs `deploy/pkp-api.service`, restarts the unit, and checks `GET /health`. The script fails if `.venv/bin/python` does not resolve under `/opt/uv-python`.
+`deploy.sh` pulls `main`, runs `uv sync --frozen --no-dev --python-preference only-managed` as `pkp-api` with `UV_PYTHON_INSTALL_DIR=/opt/uv-python`, installs `deploy/pkp-api.service`, restarts the unit, and checks `GET /health`. After a healthy restart it installs `deploy/pkp-api-timetable-watch.service` and `deploy/pkp-api-timetable-watch.timer`, then enables the daily 07:30 timer. The script does not start the oneshot watch job on every deploy. The script fails if `.venv/bin/python` does not resolve under `/opt/uv-python`.
 
 ## Day-2 operations
 
@@ -100,13 +106,30 @@ Status and verification:
 
 ```bash
 systemctl status pkp-api
+systemctl list-timers pkp-api-timetable-watch.timer
 curl -sS http://<lxc-ip>:8000/health
 curl -sS "http://<lxc-ip>:8000/api/v1/departures?limit=1"
+curl -sS http://<lxc-ip>:8000/api/v1/timetable-changes
+curl -sS http://<lxc-ip>:8000/api/v1/timetable-changes/next
 ```
 
 Expected `/health` body: `{"status":"ok"}`. A missing or blank `PLK_API_KEY` still leaves `/health` at `200`; `/api/v1/departures` then returns `503` `{"error":"missing_api_key"}`.
 
-The systemd unit sets `ProtectSystem=strict` and `StateDirectory=pkp-api`, which creates writable `/var/lib/pkp-api` owned by `pkp-api`. Upstream PLK calls are stored in `/var/lib/pkp-api/plk_logs.db` (`PLK_LOG_DB_PATH`). `ExecStart` uses `--no-access-log` because the app already logs each request.
+The systemd unit sets `ProtectSystem=strict` and `StateDirectory=pkp-api`, which creates writable `/var/lib/pkp-api` owned by `pkp-api`. Upstream PLK calls are stored in `/var/lib/pkp-api/plk_logs.db` (`PLK_LOG_DB_PATH`). The same file holds timetable-watch snapshots and ready-to-serve change rows. `ExecStart` uses `--no-access-log` because the app already logs each request.
+
+The timetable watch timer runs daily at 07:30 (`Persistent=true`). Logs and a manual run:
+
+```bash
+journalctl -u pkp-api-timetable-watch.service
+systemctl start pkp-api-timetable-watch.service
+```
+
+Inspect stored changes:
+
+```bash
+sqlite3 /var/lib/pkp-api/plk_logs.db "SELECT kind, effective_date, valid_to, changed_count, significant, matches_official_correction, first_seen_at FROM timetable_changes ORDER BY effective_date, id;"
+sqlite3 /var/lib/pkp-api/plk_logs.db "SELECT last_success_at, last_attempt_at, last_nonempty_date, official_status_json FROM timetable_watch_meta;"
+```
 
 Inspect recent upstream calls:
 
