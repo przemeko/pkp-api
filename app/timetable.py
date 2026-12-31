@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from app.config import Settings
 from app.departures import parse_departure_clock
-from app.holidays import is_polish_holiday
+from app.holidays import is_polish_holiday, is_special_day
 
 logger = logging.getLogger("timetable_watch")
 
@@ -506,11 +506,13 @@ def diff_fingerprints(before: list[dict], after: list[dict]) -> dict:
     }
 
 
-def is_significant(diff: dict, threshold: int) -> bool:
+def is_significant(diff: dict, threshold: int = 0) -> bool:
+    """Time changes and added/removed trains are significant. threshold is unused."""
+    del threshold
     return (
         diff["added_count"] > 0
         or diff["removed_count"] > 0
-        or diff["changed_count"] >= threshold
+        or diff["changed_count"] > 0
     )
 
 
@@ -521,16 +523,20 @@ def fingerprint_for(
 
 
 def baseline_date(
-    day: date, fingerprints: dict[str, list[dict]]
+    day: date,
+    fingerprints: dict[str, list[dict]],
+    scan_start: date | None = None,
 ) -> date | None:
-    if is_polish_holiday(day):
+    if is_special_day(day):
         return None
     trains = fingerprint_for(fingerprints, day)
     if not trains:
         return None
     for weeks in (7, 14, 21, 28):
         candidate = day - timedelta(days=weeks)
-        if is_polish_holiday(candidate):
+        if scan_start is not None and candidate < scan_start:
+            continue
+        if is_special_day(candidate):
             continue
         baseline = fingerprint_for(fingerprints, candidate)
         if not baseline:
@@ -978,6 +984,359 @@ def official_status(
     return statuses
 
 
+def _primary_key(train: dict | None) -> tuple | None:
+    if train is None:
+        return None
+    return (
+        train["carrier"],
+        train["dep"],
+        train["dep_day"],
+        train["arr"],
+        train["arr_day"],
+    )
+
+
+def _minor_key(train: dict | None) -> tuple | None:
+    if train is None:
+        return None
+    return (train["category"], train["platform"], train["track"])
+
+
+def _train_on(fingerprints: dict[str, list[dict]], day: date, number: str) -> dict | None:
+    for train in fingerprint_for(fingerprints, day) or []:
+        if train["train_number"] == number:
+            return train
+    return None
+
+
+def _all_train_numbers(fingerprints: dict[str, list[dict]]) -> list[str]:
+    numbers: set[str] = set()
+    for trains in fingerprints.values():
+        for train in trains:
+            numbers.add(train["train_number"])
+    return sorted(numbers)
+
+
+def _scan_start(fingerprints: dict[str, list[dict]]) -> date | None:
+    if not fingerprints:
+        return None
+    return min(date.fromisoformat(day) for day in fingerprints)
+
+
+def _eligible_dates(
+    fingerprints: dict[str, list[dict]], today: date
+) -> list[date]:
+    days = []
+    for raw in fingerprints:
+        day = date.fromisoformat(raw)
+        if day <= today:
+            continue
+        if is_special_day(day):
+            continue
+        if not fingerprints[raw]:
+            continue
+        days.append(day)
+    return sorted(days)
+
+
+def _boundary_dates(
+    fingerprints: dict[str, list[dict]],
+    today: date,
+    scan_start: date | None,
+) -> set[date]:
+    boundaries: set[date] = set()
+    for day in _eligible_dates(fingerprints, today):
+        baseline = baseline_date(day, fingerprints, scan_start)
+        if baseline is None:
+            continue
+        before = {train["train_number"]: train for train in fingerprints[baseline.isoformat()]}
+        after = {train["train_number"]: train for train in fingerprints[day.isoformat()]}
+        numbers = set(before) | set(after)
+        for number in numbers:
+            if _primary_key(before.get(number)) != _primary_key(after.get(number)):
+                boundaries.add(day)
+                break
+    return boundaries
+
+
+def _period_start(
+    observed: date,
+    train_number: str,
+    old_key: tuple | None,
+    fingerprints: dict[str, list[dict]],
+    boundaries: set[date],
+    today: date,
+) -> date:
+    effective = observed
+    for back in range(1, 7):
+        candidate = observed - timedelta(days=back)
+        if candidate <= today:
+            break
+        if candidate not in boundaries:
+            continue
+        ran_old = False
+        cursor = candidate
+        while cursor < observed:
+            train = _train_on(fingerprints, cursor, train_number)
+            if (
+                old_key is not None
+                and train is not None
+                and _primary_key(train) == old_key
+            ):
+                ran_old = True
+                break
+            cursor += timedelta(days=1)
+        if not ran_old:
+            effective = candidate
+    return effective
+
+
+def _classify_train_change(
+    *,
+    train_number: str,
+    observed: date,
+    pre_key: tuple | None,
+    new_key: tuple | None,
+    fingerprints: dict[str, list[dict]],
+    published_until: date,
+    key_fn,
+) -> tuple[str, str | None]:
+    revert_on = None
+    next_change = None
+    cursor = observed + timedelta(days=1)
+    last = max(date.fromisoformat(day) for day in fingerprints)
+    end = min(last, published_until) if published_until else last
+    while cursor <= end:
+        if is_special_day(cursor) or not fingerprint_for(fingerprints, cursor):
+            cursor += timedelta(days=1)
+            continue
+        current_train = _train_on(fingerprints, cursor, train_number)
+        current = key_fn(current_train)
+        if current_train is None:
+            baseline = baseline_date(cursor, fingerprints, _scan_start(fingerprints))
+            baseline_train = (
+                None
+                if baseline is None
+                else _train_on(fingerprints, baseline, train_number)
+            )
+            # A missing train on a day it does not normally run is not a revert.
+            if baseline_train is None:
+                cursor += timedelta(days=1)
+                continue
+        if current == pre_key:
+            revert_on = cursor
+            break
+        if current != new_key:
+            next_change = cursor
+            break
+        cursor += timedelta(days=1)
+    if revert_on is not None:
+        return "temporary", (revert_on - timedelta(days=1)).isoformat()
+    del next_change
+    return "persistent", None
+
+
+def _http_from_states(
+    train_number: str, before: dict | None, after: dict | None
+) -> dict:
+    detail = {
+        "train_number": train_number,
+        "before": None
+        if before is None
+        else {
+            "departure": before["dep"],
+            "arrival": before["arr"],
+            "dep_day": before["dep_day"],
+            "arr_day": before["arr_day"],
+        },
+        "after": None
+        if after is None
+        else {
+            "departure": after["dep"],
+            "arrival": after["arr"],
+            "dep_day": after["dep_day"],
+            "arr_day": after["arr_day"],
+        },
+        "dep_delta_min": None
+        if before is None or after is None
+        else _delta_min(before, after, "dep", "dep_day"),
+        "arr_delta_min": None
+        if before is None or after is None
+        else _delta_min(before, after, "arr", "arr_day"),
+    }
+    return _http_train(detail)
+
+
+def detect_train_changes(
+    fingerprints: dict[str, list[dict]],
+    today: date,
+    published_until: date,
+    corrections: dict,
+) -> list[dict]:
+    scan_start = _scan_start(fingerprints)
+    boundaries = _boundary_dates(fingerprints, today, scan_start)
+    raw: list[dict] = []
+
+    for number in _all_train_numbers(fingerprints):
+        active_primary: tuple | None = None
+        active_minor_key: tuple | None = None
+        primary_echo_until: date | None = None
+        primary_echo_key: tuple | None = None
+        minor_echo_until: date | None = None
+        minor_echo_key: tuple | None = None
+        for day in _eligible_dates(fingerprints, today):
+            current_train = _train_on(fingerprints, day, number)
+            current_primary = _primary_key(current_train)
+            current_minor = _minor_key(current_train)
+            if active_primary is not None and current_primary == active_primary:
+                primary_active = True
+            else:
+                primary_active = False
+                active_primary = None
+            if active_minor_key is not None and current_minor == active_minor_key:
+                minor_active = True
+            else:
+                minor_active = False
+                active_minor_key = None
+            baseline = baseline_date(day, fingerprints, scan_start)
+            if baseline is None:
+                continue
+            before = _train_on(fingerprints, baseline, number)
+            after = _train_on(fingerprints, day, number)
+            pre_primary = _primary_key(before)
+            new_primary = _primary_key(after)
+            candidates: list[bool] = []
+            if pre_primary != new_primary:
+                if not (
+                    primary_active
+                    or (
+                        primary_echo_until is not None
+                        and day <= primary_echo_until
+                        and current_primary == primary_echo_key
+                    )
+                ):
+                    candidates.append(False)
+            elif (
+                before is not None
+                and after is not None
+                and _minor_key(before) != _minor_key(after)
+            ):
+                if not (
+                    minor_active
+                    or (
+                        minor_echo_until is not None
+                        and day <= minor_echo_until
+                        and current_minor == minor_echo_key
+                    )
+                ):
+                    candidates.append(True)
+            for minor_only in candidates:
+                effective = _period_start(
+                    day, number, pre_primary, fingerprints, boundaries, today
+                )
+                if effective <= today:
+                    continue
+                kind, valid_to = _classify_train_change(
+                    train_number=number,
+                    observed=day,
+                    pre_key=_minor_key(before) if minor_only else pre_primary,
+                    new_key=_minor_key(after) if minor_only else new_primary,
+                    fingerprints=fingerprints,
+                    published_until=published_until,
+                    key_fn=_minor_key if minor_only else _primary_key,
+                )
+                compared = baseline_date(effective, fingerprints, scan_start) or baseline
+                raw.append(
+                    {
+                        "train_number": number,
+                        "effective_date": effective,
+                        "valid_to": valid_to,
+                        "kind": kind,
+                        "minor_only": minor_only,
+                        "before": before,
+                        "after": after,
+                        "compared_with_date": compared.isoformat(),
+                        "observed": day,
+                    }
+                )
+                if minor_only:
+                    active_minor_key = _minor_key(after)
+                    if kind == "temporary" and valid_to is not None:
+                        minor_echo_until = date.fromisoformat(valid_to) + timedelta(days=7)
+                        minor_echo_key = _minor_key(before)
+                else:
+                    active_primary = new_primary
+                    if kind == "temporary" and valid_to is not None:
+                        primary_echo_until = date.fromisoformat(valid_to) + timedelta(days=7)
+                        primary_echo_key = pre_primary
+
+    groups: dict[tuple, list[dict]] = {}
+    for item in raw:
+        key = (
+            item["kind"],
+            item["effective_date"].isoformat(),
+            item["valid_to"],
+            0 if item["minor_only"] else 1,
+        )
+        groups.setdefault(key, []).append(item)
+
+    rows: list[dict] = []
+    for (kind, effective, valid_to, significant), items in groups.items():
+        changed = []
+        added = []
+        removed = []
+        minor = []
+        trains = []
+        for item in sorted(items, key=lambda row: row["train_number"]):
+            before = item["before"]
+            after = item["after"]
+            if item["minor_only"]:
+                minor.append(item["train_number"])
+                trains.append(_http_from_states(item["train_number"], before, after))
+                continue
+            trains.append(_http_from_states(item["train_number"], before, after))
+            if before is None:
+                added.append(item["train_number"])
+            elif after is None:
+                removed.append(item["train_number"])
+            else:
+                changed.append(item["train_number"])
+        trains.sort(key=lambda row: row["train_number"])
+        signature_payload = {
+            "changed": changed,
+            "added": added,
+            "removed": removed,
+            "minor": minor,
+            "valid_to": valid_to,
+        }
+        diff = {
+            "changed_count": len(changed),
+            "added_count": len(added),
+            "removed_count": len(removed),
+            "minor_count": len(minor),
+            "signature": hashlib.sha256(
+                canonical_json(signature_payload).encode("utf-8")
+            ).hexdigest(),
+            "trains": trains,
+        }
+        start = date.fromisoformat(effective)
+        matches, official_date = official_match(start, corrections)
+        rows.append(
+            {
+                "kind": kind,
+                "effective_date": effective,
+                "valid_to": valid_to,
+                "compared_with_date": items[0]["compared_with_date"],
+                "significant": significant,
+                "diff": diff,
+                "matches_official_correction": matches,
+                "official_correction_date": official_date,
+            }
+        )
+    rows.sort(key=lambda row: (row["effective_date"], row["kind"], row["valid_to"] or ""))
+    return rows
+
+
 def persist_watch_result(
     connection: sqlite3.Connection,
     *,
@@ -995,23 +1354,8 @@ def persist_watch_result(
     revisions = detect_revisions(fingerprints, stored)
     write_snapshots(connection, fingerprints, now_epoch, stored)
 
-    change_rows = classify_streaks(
-        fingerprints,
-        today,
-        published_until,
-        corrections,
-        significant_changed,
-        minor_only=False,
-    )
-    change_rows.extend(
-        classify_streaks(
-            fingerprints,
-            today,
-            published_until,
-            corrections,
-            significant_changed,
-            minor_only=True,
-        )
+    change_rows = detect_train_changes(
+        fingerprints, today, published_until, corrections
     )
 
     for row in change_rows:
@@ -1083,7 +1427,6 @@ def persist_watch_result(
             days_ahead=(effective - today).days,
         )
 
-    recompute_persistent_valid_to(connection)
     statuses = official_status(corrections, last_nonempty, change_rows)
     prune_snapshots(connection, today)
     connection.execute(
@@ -1199,12 +1542,18 @@ def select_changes(
     if include_revisions:
         kinds.append("revision")
     placeholders = ",".join("?" for _ in kinds)
+    today_start = int(
+        datetime.combine(today, datetime.min.time(), tzinfo=WARSAW).timestamp()
+    )
     sql = f"""
         SELECT * FROM timetable_changes
         WHERE kind IN ({placeholders})
-          AND effective_date >= ?
+          AND (
+            effective_date > ?
+            OR (effective_date = ? AND first_seen_at < ?)
+          )
     """
-    params: list[object] = [*kinds, today.isoformat()]
+    params: list[object] = [*kinds, today.isoformat(), today.isoformat(), today_start]
     if not include_minor:
         sql += " AND significant = 1"
     sql += " ORDER BY effective_date ASC, id ASC"

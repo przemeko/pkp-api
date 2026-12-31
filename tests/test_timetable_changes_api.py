@@ -104,33 +104,24 @@ async def test_temporary_row_visible_with_include_minor(
     await _run_job(
         plk_log_db, lambda day: diagram_for(day, march=True, temporary=True)
     )
-    hidden = await client.get("/api/v1/timetable-changes")
-    assert hidden.status_code == 200
-    kinds_dates = [
-        (item["kind"], item["effective_date"]) for item in hidden.json()["changes"]
-    ]
-    assert ("temporary", "2027-01-10") not in kinds_dates
-
-    visible = await client.get("/api/v1/timetable-changes?include_minor=true")
-    assert visible.status_code == 200
+    listing = await client.get("/api/v1/timetable-changes")
+    assert listing.status_code == 200
     temporary = [
         item
-        for item in visible.json()["changes"]
+        for item in listing.json()["changes"]
         if item["effective_date"] == "2027-01-10"
     ]
     assert len(temporary) == 1
     row = temporary[0]
     assert row["kind"] == "temporary"
     assert row["valid_to"] == "2027-01-16"
+    assert row["significant"] is True
     train = next(t for t in row["trains"] if t["train_number"] == "30684")
     assert train["arr_delta_min"] == 2
 
     default_next = await client.get("/api/v1/timetable-changes/next")
-    assert default_next.json()["effective_date"] == "2027-03-14"
-
-    minor_next = await client.get("/api/v1/timetable-changes/next?include_minor=true")
-    assert minor_next.json()["kind"] == "temporary"
-    assert minor_next.json()["effective_date"] == "2027-01-10"
+    assert default_next.json()["kind"] == "temporary"
+    assert default_next.json()["effective_date"] == "2027-01-10"
 
     no_temp = await client.get(
         "/api/v1/timetable-changes?include_temporary=false&include_minor=true"
@@ -196,7 +187,7 @@ async def test_next_skips_already_started_change(
     assert nxt.json()["effective_date"] == "2027-03-14"
 
     connection = connect(plk_log_db)
-    connection.execute("DELETE FROM timetable_changes WHERE effective_date = '2027-03-14'")
+    connection.execute("DELETE FROM timetable_changes WHERE effective_date >= '2026-12-30'")
     connection.commit()
     connection.close()
     empty = await client.get("/api/v1/timetable-changes/next")

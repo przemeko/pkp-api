@@ -43,3 +43,16 @@ def is_polish_holiday(day: date) -> bool:
         easter + timedelta(days=49),
         easter + timedelta(days=60),
     }
+
+
+def is_special_day(day: date) -> bool:
+    """Holidays, eves, the day after a holiday, plus 24 and 31 December."""
+    if (day.month, day.day) in {(12, 24), (12, 31)}:
+        return True
+    if is_polish_holiday(day):
+        return True
+    if is_polish_holiday(day + timedelta(days=1)):
+        return True
+    if is_polish_holiday(day - timedelta(days=1)):
+        return True
+    return False

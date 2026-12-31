@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import sqlite3
@@ -89,7 +90,7 @@ def test_march_boundary_one_persistent_row(job_settings, plk_log_db) -> None:
     assert row["matches_official_correction"] == 1
     assert row["official_correction_date"] == "2027-03-14"
     assert row["days_ahead_when_first_seen"] == 74
-    assert row["compared_with_date"] == "2027-03-08"
+    assert row["compared_with_date"] == "2027-03-07"
 
 
 def test_temporary_revert_drops_echo(job_settings, plk_log_db) -> None:
@@ -317,6 +318,72 @@ def test_fetch_failure_keeps_previous_snapshots(job_settings, plk_log_db) -> Non
         "SELECT * FROM timetable_changes WHERE effective_date = '2027-03-14'",
     )
     assert changes == []
+
+
+def test_single_train_time_change_is_significant(job_settings, plk_log_db) -> None:
+    code, _calls, _router = _run(
+        job_settings, lambda day: diagram_for(day, temporary=True)
+    )
+    assert code == 0
+    rows = _rows(
+        plk_log_db,
+        "SELECT * FROM timetable_changes WHERE effective_date = '2027-01-10'",
+    )
+    assert len(rows) == 1
+    assert rows[0]["significant"] == 1
+    assert rows[0]["changed_count"] == 1
+
+
+def test_overlapping_trains_split_by_valid_to(job_settings, plk_log_db) -> None:
+    code, _calls, _router = _run(
+        job_settings,
+        lambda day: diagram_for(day, temporary=True, long_temporary=True),
+    )
+    assert code == 0
+    rows = _rows(
+        plk_log_db,
+        """
+        SELECT * FROM timetable_changes
+        WHERE kind = 'temporary' AND effective_date = '2027-01-10'
+        ORDER BY valid_to
+        """,
+    )
+    assert len(rows) == 2
+    assert rows[0]["valid_to"] == "2027-01-16"
+    assert rows[1]["valid_to"] == "2027-02-06"
+    first = json.loads(rows[0]["details_json"])["trains"]
+    second = json.loads(rows[1]["details_json"])["trains"]
+    assert [train["train_number"] for train in first] == ["30684"]
+    assert [train["train_number"] for train in second] == ["33488"]
+
+
+def test_special_days_do_not_create_changes(job_settings, plk_log_db) -> None:
+    code, _calls, _router = _run(
+        job_settings, lambda day: diagram_for(day, special_days=True)
+    )
+    assert code == 0
+    rows = _rows(
+        plk_log_db,
+        """
+        SELECT * FROM timetable_changes
+        WHERE effective_date IN ('2026-12-31', '2027-01-03', '2027-01-05')
+        """,
+    )
+    assert rows == []
+
+
+def test_category_only_change_is_minor(job_settings, plk_log_db) -> None:
+    code, _calls, _router = _run(
+        job_settings, lambda day: diagram_for(day, minor_category=True)
+    )
+    assert code == 0
+    rows = _rows(
+        plk_log_db,
+        "SELECT * FROM timetable_changes WHERE kind IN ('persistent', 'temporary')",
+    )
+    assert rows
+    assert all(row["significant"] == 0 for row in rows)
+    assert all(row["minor_count"] >= 1 for row in rows)
 
 
 def test_missing_api_key_exits_1(job_settings) -> None:

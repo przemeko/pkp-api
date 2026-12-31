@@ -61,7 +61,7 @@ Detection is data-driven. Official dates are a cross-check label, not the detect
 | HTTP endpoints | `SELECT` from `timetable_changes` and `timetable_watch_meta`, then serialize. No fingerprinting, no diffing, no PLK calls, no `timetable_snapshots` reads, no reading `plk_corrections.json` at request time. |
 | Request-time math | Only trivial values: `days_until = effective_date - today`, and epoch → Warsaw ISO for timestamps. Counts, `kind`, `valid_to`, trains, official flags, and `official_dates` are stored precomputed. |
 | Default list / `/next` | Return significant **persistent and temporary** changes (`include_temporary` default `true`). Hide minor rows unless `include_minor=true`. |
-| `/next` | Nearest change with `effective_date >= today` under the same filters. Never return a change that already started. |
+| `/next` | Nearest change under the same filters with `effective_date > today`, or `effective_date = today` only when `first_seen_at` is before today. |
 | Stale endpoints | `503` `{"error": "timetable_watch_stale"}`. |
 | `/api/v1/departures` | Unchanged. No snapshot reads. No `stale` field. |
 | HA push | Phase 2 only. |
@@ -363,7 +363,7 @@ The job also stores in `details_json` a ready-to-serve `trains` array (HTTP shap
 
 ### 6.5 Significance
 
-Significant when `added > 0 OR removed > 0 OR changed >= TIMETABLE_SIGNIFICANT_CHANGED` (default 3). The March correction is significant. A 1-train time edit is minor. `next_annual_timetable_published` is always significant.
+Minor means **only** category, platform, or track differences. Any planned departure/arrival time change, or an added/removed train, is significant and visible by default, even for a single train. `TIMETABLE_SIGNIFICANT_CHANGED` is unused for visibility. `next_annual_timetable_published` is always significant.
 
 ### 6.6 Polish public holidays
 
@@ -394,25 +394,30 @@ Sanity: Easter 2026-04-05, 2027-03-28; Easter Monday 2027-03-29; Corpus Christi 
 
 Holiday diagrams are stored as snapshots. They are not boundary candidates.
 
+Special days, also skipped as change candidates and as baselines: Polish public holidays, the day before a holiday, the day after a holiday, 24 December, and 31 December. This covers New Year's Eve, pre-holiday nights, and adjacent holiday-pattern days such as the Sunday after 1 May. After-midnight trains that run only on Friday, Saturday, and special nights (for example `33490`) must not create persistent changes.
+
 ### 6.7 Baseline for date D
 
 Used for every non-holiday `D >= today` with a non-empty fingerprint.
 
 ```
-if D is a holiday: skip D
+if D is a special day: skip D
 for k in (7, 14, 21, 28):
     C = D - k days
-    if C is a holiday: continue
+    if C is before the scan start: continue
+    if C is a special day: continue
     if fp(C) is missing or empty: continue
     return C as baseline
-skip D   # no usable same-weekday baseline
+skip D   # no usable same-weekday baseline; D is a baseline, not a change
 ```
 
-This is the D-7 rule, with fallback to the nearest earlier non-holiday same weekday (D-14, then D-21, then D-28) when D-7 is a holiday or missing. D+7 is **not** a baseline; it is used only in persistence classification (§8.2).
+This is the D-7 rule, with fallback to the nearest earlier non-special same weekday (D-14, then D-21, then D-28) when D-7 is special or missing.
 
 Lookback of 14 days makes D-7 and usually D-14 available for the first week of the horizon on the first run.
 
 If D itself is empty and `D <= published_until`: log warning, skip D as candidate and as baseline. If D is empty and `D > published_until`: expected until the next annual timetable appears.
+
+The job must not insert a new change whose `effective_date` is today or earlier. A change already stored on a previous run may still be served on its effective date when `first_seen_at` is before today.
 
 ---
 
@@ -451,45 +456,26 @@ If an official date `C` is `>= today`, `C <= last_nonempty_date`, and **no** per
 
 ## 8. Detection
 
-Primary method: the manual D vs baseline comparison over the whole scanned published horizon. Revision detection is secondary.
+Primary method: per-train timelines over the whole scanned published horizon, comparing like with like (same weekday previous week, with special-day fallback). Revision detection is secondary.
 
 Let `fp(D)` be this run’s fingerprint. Let `stored(D)` be the snapshot **before** this run overwrites it.
 
-### 8.1 Boundary candidates
+### 8.1 Per-train change starts
 
-For each `D >= today` that is not skipped by §6.7:
+For each train number, walk eligible dates `D > today` that have a baseline. Compare that train on `D` with the same train on `baseline(D)`:
 
-- `B = baseline(D)`
-- if primary diff(`fp(B)`, `fp(D)`) is empty: D is unchanged
-- otherwise D is a candidate
+- different `(carrier, dep, dep_day, arr, arr_day)`, or added/removed → primary change
+- same primary key, different category/platform/track → minor change
 
-Do not require identical diff signatures across consecutive calendar dates. March weekday/Saturday/Sunday counts differ (30 / 27 / 27); each of those dates is still a candidate because each differs from its own previous week.
+`effective_date` is the first observed date, pulled back up to 6 days to an earlier boundary date when this train did not run with the old times in between. That keeps a Sunday correction start together with weekday trains that first operate on Monday.
 
-### 8.2 Group, persist, classify
+### 8.2 Classify and group
 
-Holiday skips and empty skipped dates do **not** break a group. Two candidate dates belong to the same streak when every date between them was skipped or was also a candidate.
+A train change is **temporary** when a later non-special operating day reverts to the pre-change primary key. `valid_to` is the day before that revert. It is **persistent** when the train does not revert before the next different state or the end of published data. Persistent rows use `valid_to = null`.
 
-For each streak starting at `F`:
+A change record groups trains that share the same `kind`, `effective_date`, `valid_to`, and significance. `30684` (`2027-01-10`..`2027-01-16`) and `33488` (`2027-01-10`..`2027-02-06`) are therefore separate temporary records. The 14 Mar correction stays one persistent record.
 
-```
-B = baseline(F)
-probe = F + 7 days, then F+14, F+21, ... while probe has a non-empty fingerprint
-        and probe is not a holiday; if F+7 is a holiday, use the next same-weekday
-        non-holiday date that has a fingerprint
-
-if no probe exists:
-    kind = persistent
-    valid_to = null
-else if primary diff(fp(B), fp(probe)) is empty:
-    # probe looks like the old diagram → the change reverted
-    kind = temporary
-    valid_to = last date < probe whose fingerprint still differs from
-               that date's same-weekday pre-change baseline
-else:
-    # probe still differs from the old diagram → new period
-    kind = persistent
-    valid_to = null   # filled later if a later persistent change exists
-```
+Drop revert echoes: after a temporary change, ignore that train's return to the pre-change key through `valid_to + 7 days`.
 
 March example:
 
@@ -677,7 +663,7 @@ Simpler than a `kind=` filter: keep boolean flags.
 | Name | Default | Meaning |
 | --- | --- | --- |
 | `include_temporary` | `true` | Include `kind=temporary`. Set `false` to hide them. |
-| `include_minor` | `false` | Include `significant=0` rows (category/platform-only or 1–2 train time edits). |
+| `include_minor` | `false` | Include `significant=0` rows (category/platform/track-only differences). |
 | `include_revisions` | `false` | List endpoint only. Include `kind=revision`. Ignored by `/next`. |
 
 Invalid bool → `422`.
@@ -687,14 +673,17 @@ Default filter (list and `/next`):
 ```
 kind IN ('persistent', 'temporary', 'next_annual_timetable_published')
 AND significant = 1
-AND effective_date >= today
+AND (
+  effective_date > today
+  OR (effective_date = today AND first_seen_at is before today)
+)
 ```
 
 When `include_temporary=false`, drop `temporary` from the `kind` list.
 When `include_minor=true`, drop the `significant = 1` clause.
 When `include_revisions=true` on the list endpoint, also allow `kind=revision` with `effective_date >= today`.
 
-`/next` returns the matching row with the smallest `effective_date`, then smallest `id`. It never returns a change whose `effective_date` is before today.
+`/next` returns the matching row with the smallest `effective_date`, then smallest `id`. It returns a change dated today only when that row was first seen before today.
 
 ### 10.2 Change object
 
@@ -847,7 +836,7 @@ The January object appears on the default list only when it is significant, or w
 
 ### 10.4 `GET /api/v1/timetable-changes/next`
 
-Return only the nearest change with `effective_date >= today`, using the same filters as §10.1 (default: significant persistent + temporary + next-annual).
+Return only the nearest change using the same filters as §10.1 (default: significant persistent + temporary + next-annual). A row dated today is eligible only when it was first seen before today.
 
 When a nearest change exists, `200` body = change object plus `"last_checked_at"`. On 2026-12-30 the nearest default significant change is the January temporary row if it is significant; otherwise the 14 Mar persistent row. `/next` uses the same significance rules as the list.
 

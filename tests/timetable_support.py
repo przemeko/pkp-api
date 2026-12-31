@@ -101,6 +101,9 @@ def diagram_for(
     *,
     march: bool = False,
     temporary: bool = False,
+    long_temporary: bool = False,
+    special_days: bool = False,
+    minor_category: bool = False,
     adhoc: date | None = None,
     annual: bool = False,
     revision_day: date | None = None,
@@ -122,8 +125,9 @@ def diagram_for(
         trains = _base_trains(41)
 
     if march and day >= MARCH_START and not holiday:
-        changed = 27 if day.weekday() >= 5 else 30
-        trains = march_shift(trains, changed)
+        # Keep the same shifted train numbers on every day; weekend counts are
+        # lower only because fewer of those trains operate.
+        trains = march_shift(trains, 30)
     if temporary and TEMP_START <= day <= TEMP_END:
         updated = []
         for train in trains:
@@ -132,6 +136,26 @@ def diagram_for(
                 arr_h, arr_m = map(int, item["arr"].split(":"))
                 item["arr"], extra = _hhmm(arr_h * 60 + arr_m + 2)
                 item["arr_day"] = item["arr_day"] + extra
+            updated.append(item)
+        trains = updated
+    if long_temporary and date(2027, 1, 10) <= day <= date(2027, 2, 6):
+        updated = []
+        for train in trains:
+            item = dict(train)
+            if item["train_number"] == "33488":
+                arr_h, arr_m = map(int, item["arr"].split(":"))
+                item["arr"], extra = _hhmm(arr_h * 60 + arr_m + 14)
+                item["arr_day"] = item["arr_day"] + extra
+            updated.append(item)
+        trains = updated
+    if special_days and (day.month, day.day) in {(12, 31), (1, 5)}:
+        trains = list(trains) + [_train("33490", 24, dep_day=1)]
+    if minor_category and day >= date(2027, 1, 10):
+        updated = []
+        for train in trains:
+            item = dict(train)
+            if item["train_number"] == "33052":
+                item["category"] = "K7P"
             updated.append(item)
         trains = updated
     if adhoc is not None and day >= adhoc and not holiday:
