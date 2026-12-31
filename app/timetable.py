@@ -929,6 +929,16 @@ def classify_streaks(
             fingerprints[representative_baseline.isoformat()],
             fingerprints[representative.isoformat()],
         )
+        # Weekend-only or holiday-adjacent streaks can have an unchanged weekday
+        # inside [effective_date, effective_date+6]. Fall back to the start date.
+        representative_empty = diff["any_empty"] if minor_only else diff["primary_empty"]
+        if representative_empty:
+            representative = start
+            representative_baseline = baseline
+            diff = diff_fingerprints(
+                fingerprints[representative_baseline.isoformat()],
+                fingerprints[representative.isoformat()],
+            )
         significant = 0 if minor_only else (1 if is_significant(diff, significant_changed) else 0)
         matches, official_date = official_match(start, corrections)
         rows.append(

@@ -508,7 +508,7 @@ A persistent change’s `valid_to`:
 - `null` if no later persistent change exists before the end of published data
 - otherwise the day before the next persistent `effective_date`
 
-Representative diff stored on the row: compare the first Monday–Friday non-holiday date in `[effective_date, effective_date+6]` with its baseline. If the group has no such weekday, use `effective_date`. Counts (`changed`, `added`, `removed`, `minor`) come from that representative diff. Document in comments that weekend days in the same period may show a slightly lower `changed` count (March: 27 vs 30).
+Representative diff stored on the row: compare the first Monday–Friday non-holiday date in `[effective_date, effective_date+6]` with its baseline. If the group has no such weekday, use `effective_date`. If that weekday representative diff is empty because the change is weekend-only, fall back to `effective_date`. Counts (`changed`, `added`, `removed`, `minor`) come from that representative diff. Document in comments that weekend days in the same period may show a slightly lower `changed` count (March: 27 vs 30).
 
 `compared_with_date` = baseline of the representative date.
 
