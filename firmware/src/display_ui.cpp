@@ -1,6 +1,9 @@
 #include "display_ui.h"
 
+#include <stdio.h>
 #include <string.h>
+
+#include "config.h"
 
 struct PolishMap {
     unsigned char b0;
@@ -56,13 +59,46 @@ void polish_to_ascii(const char *input, char *output, size_t output_size) {
     output[written] = '\0';
 }
 
+ChangeCellView format_change_cell(bool has_days, int days, const char *until) {
+    ChangeCellView view;
+    memset(&view, 0, sizeof(view));
+    view.size = 2;
+    view.red = false;
+
+    if (until != nullptr && until[0] != '\0') {
+        snprintf(view.text, sizeof(view.text), "do %s", until);
+        view.size = 1;
+        view.red = true;
+        return view;
+    }
+
+    if (!has_days || days < 0) {
+        strncpy(view.text, "-", sizeof(view.text) - 1);
+        return view;
+    }
+
+    if (days == 0) {
+        strncpy(view.text, "dzis", sizeof(view.text) - 1);
+        view.red = true;
+        return view;
+    }
+
+    int shown = days;
+    if (shown > 999) {
+        shown = 999;
+    }
+    snprintf(view.text, sizeof(view.text), "%dd", shown);
+    view.red = days <= CHANGE_ALERT_DAYS;
+    return view;
+}
+
+int change_col_text_x(int text_width_px) {
+    return CHANGE_COL_INNER_X + (CHANGE_COL_INNER_W - text_width_px) / 2;
+}
+
 #ifdef ARDUINO
 
-#include <stdio.h>
-#include <string.h>
-
 #include "Inkplate.h"
-#include "config.h"
 
 static int text_width_px(const char *text, int size) {
     return static_cast<int>(strlen(text)) * 6 * size;
@@ -105,11 +141,10 @@ static void draw_train1(Inkplate &display, const Departure &dep) {
     print_ascii(display, dep.scheduled);
 
     if (dep.cancelled) {
-        const char *status = "ODWOLANY";
-        display.setTextSize(1);
+        display.setTextSize(2);
         display.setTextColor(INKPLATE2_RED);
-        display.setCursor(162, 34);
-        print_ascii(display, status);
+        display.setCursor(TRAIN1_BADGE_X, TRAIN1_BADGE_Y);
+        print_ascii(display, "ODWOLANY");
         return;
     }
 
@@ -118,7 +153,7 @@ static void draw_train1(Inkplate &display, const Departure &dep) {
         snprintf(status, sizeof(status), "+%dm", dep.delay_min);
         display.setTextSize(2);
         display.setTextColor(INKPLATE2_RED);
-        display.setCursor(DISPLAY_WIDTH - 2 - text_width_px(status, 2), 30);
+        display.setCursor(TRAIN1_BADGE_X, TRAIN1_BADGE_Y);
         print_ascii(display, status);
     }
 }
@@ -126,15 +161,14 @@ static void draw_train1(Inkplate &display, const Departure &dep) {
 static void draw_train2(Inkplate &display, const Departure &dep) {
     display.setTextSize(2);
     display.setTextColor(time_color(dep));
-    display.setCursor(2, 74);
+    display.setCursor(2, TRAIN2_Y);
     print_ascii(display, dep.scheduled);
 
     if (dep.cancelled) {
-        const char *status = "ODW";
         display.setTextSize(2);
         display.setTextColor(INKPLATE2_RED);
-        display.setCursor(DISPLAY_WIDTH - 2 - text_width_px(status, 2), 74);
-        print_ascii(display, status);
+        display.setCursor(TRAIN2_BADGE_X, TRAIN2_Y);
+        print_ascii(display, "ODW");
         return;
     }
 
@@ -143,9 +177,49 @@ static void draw_train2(Inkplate &display, const Departure &dep) {
         snprintf(status, sizeof(status), "+%dm", dep.delay_min);
         display.setTextSize(2);
         display.setTextColor(INKPLATE2_RED);
-        display.setCursor(DISPLAY_WIDTH - 2 - text_width_px(status, 2), 74);
+        display.setCursor(TRAIN2_BADGE_X, TRAIN2_Y);
         print_ascii(display, status);
     }
+}
+
+static void draw_change_cell(
+    Inkplate &display,
+    const ChangeCellView &view,
+    int value_slot_y
+) {
+    char ascii[16];
+    polish_to_ascii(view.text, ascii, sizeof(ascii));
+    int width = text_width_px(ascii, view.size);
+    int cursor_y = value_slot_y;
+    if (view.size == 1) {
+        cursor_y = value_slot_y + 4;
+    }
+    display.setTextSize(view.size);
+    display.setTextColor(view.red ? INKPLATE2_RED : INKPLATE2_BLACK);
+    display.setCursor(change_col_text_x(width), cursor_y);
+    display.print(ascii);
+}
+
+static void draw_change_column(Inkplate &display, const DeparturesResponse &resp) {
+    display.drawRect(CHANGE_COL_X, CHANGE_COL_Y, CHANGE_COL_W, CHANGE_COL_H, INKPLATE2_BLACK);
+    display.drawFastHLine(CHANGE_COL_X, CHANGE_SEP_Y, CHANGE_COL_W, INKPLATE2_BLACK);
+
+    display.setTextSize(1);
+    display.setTextColor(INKPLATE2_BLACK);
+    display.setCursor(change_col_text_x(text_width_px("ZMIANA", 1)), CHANGE_ROW1_INNER_Y + 8);
+    print_ascii(display, "ZMIANA");
+    display.setCursor(change_col_text_x(text_width_px("TYMCZ", 1)), CHANGE_ROW2_INNER_Y + 8);
+    print_ascii(display, "TYMCZ");
+
+    ChangeCellView perm = format_change_cell(
+        resp.has_perm_change_days, resp.perm_change_days, nullptr
+    );
+    const char *until = resp.temp_change_until[0] != '\0' ? resp.temp_change_until : nullptr;
+    ChangeCellView temp = format_change_cell(
+        resp.has_temp_change_days, resp.temp_change_days, until
+    );
+    draw_change_cell(display, perm, 34);
+    draw_change_cell(display, temp, 78);
 }
 
 void draw_success_screen(Inkplate &display, const DeparturesResponse &resp) {
@@ -158,6 +232,7 @@ void draw_success_screen(Inkplate &display, const DeparturesResponse &resp) {
     if (resp.count >= 2) {
         draw_train2(display, resp.departures[1]);
     }
+    draw_change_column(display, resp);
 }
 
 void draw_empty_screen(Inkplate &display, const DeparturesResponse &resp) {
@@ -165,19 +240,21 @@ void draw_empty_screen(Inkplate &display, const DeparturesResponse &resp) {
     display.fillScreen(INKPLATE2_WHITE);
     draw_header(display, resp.generated_at);
 
-    const char *message = "Brak pociagow";
     display.setTextSize(2);
     display.setTextColor(INKPLATE2_BLACK);
-    display.setCursor((DISPLAY_WIDTH - text_width_px(message, 2)) / 2, 44);
-    print_ascii(display, message);
+    display.setCursor(2, 32);
+    print_ascii(display, "Brak");
+    display.setCursor(2, 52);
+    print_ascii(display, "pociagow");
 
     char clock[6];
     header_clock_from_generated_at(resp.generated_at, clock);
     if (clock[0] != '\0') {
         display.setTextSize(1);
-        display.setCursor((DISPLAY_WIDTH - text_width_px(clock, 1)) / 2, 66);
+        display.setCursor(2, 72);
         print_ascii(display, clock);
     }
+    draw_change_column(display, resp);
 }
 
 void draw_error_screen(Inkplate &display, const char *line1, const char *line2) {

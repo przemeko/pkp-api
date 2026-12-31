@@ -3,6 +3,8 @@
 The daily job is the only writer of snapshots and ready-to-serve change rows.
 HTTP handlers may SELECT timetable_changes / timetable_watch_meta and serialize.
 They must not read timetable_snapshots or recompute diffs.
+GET /api/v1/departures may SELECT countdown fields from those same tables.
+A missing, stale, or unreadable watch must not fail the live departures payload.
 """
 
 from __future__ import annotations
@@ -1525,6 +1527,103 @@ def serialize_change(row: sqlite3.Row, today: date) -> dict:
         "compared_with_date": row["compared_with_date"],
         "trains": trains,
     }
+
+
+NULL_CHANGE_FIELDS = {
+    "perm_change_days": None,
+    "temp_change_days": None,
+    "temp_change_until": None,
+}
+
+_PERM_CHANGE_SQL = """
+SELECT effective_date
+FROM timetable_changes
+WHERE significant = 1
+  AND kind IN ('persistent', 'next_annual_timetable_published')
+  AND effective_date >= :today
+ORDER BY effective_date ASC, id ASC
+LIMIT 1
+"""
+
+_ACTIVE_TEMP_SQL = """
+SELECT valid_to
+FROM timetable_changes
+WHERE significant = 1
+  AND kind = 'temporary'
+  AND effective_date <= :today
+  AND valid_to IS NOT NULL
+  AND valid_to >= :today
+ORDER BY valid_to DESC, effective_date DESC, id DESC
+LIMIT 1
+"""
+
+_UPCOMING_TEMP_SQL = """
+SELECT effective_date
+FROM timetable_changes
+WHERE significant = 1
+  AND kind = 'temporary'
+  AND effective_date >= :today
+ORDER BY effective_date ASC, id ASC
+LIMIT 1
+"""
+
+
+def format_d_mm(value: str) -> str:
+    parsed = date.fromisoformat(value)
+    return f"{parsed.day}.{parsed.month:02d}"
+
+
+def departures_change_fields(
+    db_path: str, settings: Settings, generated_at: datetime
+) -> dict:
+    """SELECT countdown fields for GET /api/v1/departures. Never CREATE tables."""
+    today = generated_at.date()
+    today_iso = today.isoformat()
+    connection = None
+    try:
+        connection = sqlite3.connect(db_path, timeout=5)
+        connection.row_factory = sqlite3.Row
+        meta = connection.execute(
+            "SELECT last_success_at FROM timetable_watch_meta WHERE id = 1"
+        ).fetchone()
+        if meta is None or meta["last_success_at"] is None:
+            return dict(NULL_CHANGE_FIELDS)
+        age = generated_at.timestamp() - int(meta["last_success_at"])
+        if age > settings.timetable_stale_after_hours * 3600:
+            return dict(NULL_CHANGE_FIELDS)
+
+        perm = connection.execute(_PERM_CHANGE_SQL, {"today": today_iso}).fetchone()
+        active = connection.execute(_ACTIVE_TEMP_SQL, {"today": today_iso}).fetchone()
+        upcoming = None
+        if active is None:
+            upcoming = connection.execute(
+                _UPCOMING_TEMP_SQL, {"today": today_iso}
+            ).fetchone()
+
+        perm_days = None
+        if perm is not None:
+            perm_days = (date.fromisoformat(perm["effective_date"]) - today).days
+
+        temp_days = None
+        temp_until = None
+        if active is not None:
+            temp_until = format_d_mm(active["valid_to"])
+        elif upcoming is not None:
+            temp_days = (
+                date.fromisoformat(upcoming["effective_date"]) - today
+            ).days
+
+        return {
+            "perm_change_days": perm_days,
+            "temp_change_days": temp_days,
+            "temp_change_until": temp_until,
+        }
+    except Exception:
+        logger.warning("departures timetable countdown read failed")
+        return dict(NULL_CHANGE_FIELDS)
+    finally:
+        if connection is not None:
+            connection.close()
 
 
 def select_changes(

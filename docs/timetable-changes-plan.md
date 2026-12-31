@@ -996,7 +996,7 @@ Phase 1 is done when tests pass, both endpoints match §10, the job scans the pu
 
 - Reverse direction, other station pairs, Kraków Zabłocie
 - Scraping PLK/carrier HTML for announcements (the JSON calendar is a static cross-check)
-- Firmware / OTA / drawing the countdown on the Inkplate
+- Firmware / OTA. Drawing the countdown on the Inkplate is specified in [`docs/inkplate-change-table-plan.md`](inkplate-change-table-plan.md). The watch job and the two timetable endpoints stay unchanged.
 - `/api/v1/data-version` as a detector
 - Caching snapshots onto `/api/v1/departures`
 - Authenticating this API

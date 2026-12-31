@@ -16,6 +16,11 @@ struct DeparturesResponse {
     char generated_at[32];
     Departure departures[MAX_DEPARTURES];
     int count;
+    bool has_perm_change_days;
+    int perm_change_days;
+    bool has_temp_change_days;
+    int temp_change_days;
+    char temp_change_until[TEMP_CHANGE_UNTIL_MAX + 1];  // empty string = null
 };
 
 struct FetchResult {

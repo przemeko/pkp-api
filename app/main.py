@@ -104,9 +104,25 @@ async def departures(
             status_code=503, content={"error": "upstream_unavailable"}
         )
 
-    return departures_logic.build_departures_payload(
+    payload = departures_logic.build_departures_payload(
         routes, operations, generated_at, limit, settings
     )
+    try:
+        change_fields = timetable.departures_change_fields(
+            settings.plk_log_db_path, settings, generated_at
+        )
+    except Exception:
+        logger.warning("departures timetable countdown read failed")
+        change_fields = dict(timetable.NULL_CHANGE_FIELDS)
+    return {
+        "from": payload["from"],
+        "to": payload["to"],
+        "generated_at": payload["generated_at"],
+        "perm_change_days": change_fields["perm_change_days"],
+        "temp_change_days": change_fields["temp_change_days"],
+        "temp_change_until": change_fields["temp_change_until"],
+        "departures": payload["departures"],
+    }
 
 
 def _stale_response() -> JSONResponse:

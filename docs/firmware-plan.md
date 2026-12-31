@@ -2,7 +2,7 @@
 
 This document is the executable specification for the Inkplate 2 client. Implement it as written. Do not add firmware source in the planning change that introduced this file; the next implementation step creates `firmware/` from this blueprint.
 
-The HTTP payload is the live v1 contract on `main`, produced by `app/departures.py` and `app/main.py`. Field names, types, and error bodies below match that code.
+The HTTP payload is the live v1 contract on `main`, produced by `app/departures.py` and `app/main.py`. Field names, types, and error bodies below match that code. The right-edge timetable-change column is specified in [`docs/inkplate-change-table-plan.md`](inkplate-change-table-plan.md).
 
 ---
 
@@ -141,6 +141,12 @@ Notes:
 | `DISPLAY_WIDTH` | `212` | Landscape width. |
 | `DISPLAY_HEIGHT` | `104` | Landscape height. |
 | `MAX_DEPARTURES` | `2` | Firmware always requests `limit=2`. |
+| `CHANGE_ALERT_DAYS` | `7` | Countdown values `0..7` are red. |
+| `CHANGE_COL_X` / `Y` / `W` / `H` | `160` / `15` / `52` / `89` | Right-edge change column outer box. |
+| `TRAIN1_BADGE_X` / `Y` | `2` / `58` | Train #1 badge under the size-4 time. |
+| `TRAIN2_Y` | `80` | Fixed train #2 baseline. |
+| `TRAIN2_BADGE_X` | `68` | Train #2 badge immediately after the time. |
+| `TEMP_CHANGE_UNTIL_MAX` | `6` | Max stored `D.MM` chars; buffer size 7 including NUL. |
 
 ---
 
@@ -163,6 +169,9 @@ Top-level fields, matching `build_departures_payload()` in `app/departures.py`:
 | `from` | string | Origin station name. Default `Staniątki`. |
 | `to` | string | Destination station name. Default `Kraków Główny`. |
 | `generated_at` | string | ISO-8601 timestamp in `Europe/Warsaw` with numeric offset, seconds precision. Example winter: `2026-12-27T16:52:00+01:00`. Example summer: `...+02:00`. |
+| `perm_change_days` | int \| null | Optional. Days until the nearest persistent-class significant change. Missing, `null`, wrong type, or negative → treat as null. |
+| `temp_change_days` | int \| null | Optional. Days until the nearest upcoming significant temporary change. Same null rules. |
+| `temp_change_until` | string \| null | Optional. Active temporary `valid_to` as `D.MM` / `DD.MM`. Missing, `null`, wrong type, or bad shape → empty string. |
 | `departures` | array | Zero to two objects when `limit=2`, already sorted by `departure_at` ascending. |
 
 Each `departures[]` item:
@@ -206,7 +215,7 @@ Example success body:
 
 Empty upcoming list is still `200` with `"departures": []`.
 
-The firmware uses `generated_at` plus each kept departure's `scheduled`, `delay_min`, `cancelled`, and `in_minutes`. The screen always shows the planned `scheduled` time (`HH:MM`) and delay/cancellation status. When `delay_min > 0`, that planned time is drawn in red with a `+Xm` badge. `in_minutes` is required for sleep calculation only: the API computes it from the effective `departure_at`, so the board still wakes after a delayed train actually departs. Ignore `from`, `to`, `train_number`, `carrier`, `estimated`, `departure_at`, `platform`, and `track`.
+The firmware uses `generated_at` plus each kept departure's `scheduled`, `delay_min`, `cancelled`, and `in_minutes`, and the three optional countdown fields. The screen always shows the planned `scheduled` time (`HH:MM`) and delay/cancellation status. When `delay_min > 0`, that planned time is drawn in red with a `+Xm` badge. `in_minutes` is required for sleep calculation only: the API computes it from the effective `departure_at`, so the board still wakes after a delayed train actually departs. Ignore `from`, `to`, `train_number`, `carrier`, `estimated`, `departure_at`, `platform`, and `track`. Older API bodies without the countdown keys still parse and draw trains; the column then shows `-` / `-`.
 
 ### 4.2 Error responses on current `main`
 
@@ -251,6 +260,11 @@ struct DeparturesResponse {
     char generated_at[32];
     Departure departures[2];
     int count;
+    bool has_perm_change_days;
+    int perm_change_days;
+    bool has_temp_change_days;
+    int temp_change_days;
+    char temp_change_until[7];  // empty string = null
 };
 ```
 
@@ -277,27 +291,47 @@ Readable from 1–2 meters: train #1 uses size 4; train #2 uses size 2.
 Applies to `departures[0]`.
 
 - Large time: `scheduled` (example `08:14`), `setTextSize(4)`, cursor `(2, 22)`. Width is 120 px, height 32 px, so the glyphs occupy `x=2..121`, `y=22..53`. Always render the planned `scheduled` time. Color `INKPLATE2_BLACK` when on time and not cancelled. Color `INKPLATE2_RED` when `cancelled == true` or `delay_min > 0`. Early trains (`delay_min < 0`) stay black.
-- Status beside the time, right-aligned with a 2 px margin, vertically centered on the large time:
-  - If `cancelled`: red `ODWOLANY` at size 1, cursor `(162, 34)`. Size 1 is required here: size 2 `ODWOLANY` is 96 px wide and would collide with the size-4 time.
-  - Else if `delay_min > 0`: red `+Xm` at size 2. Example `+5m` is 36 px wide, cursor `(174, 30)`.
-  - Else: leave the right side empty
-- `setTextSize(5)` is allowed for the large time only if the status token still fits with zero clipping. Default to size 4.
+- Status under the time, left-aligned, size 2, red, cursor `(2, 58)`:
+  - If `cancelled`: `ODWOLANY` (96 px, box `x=2..97`)
+  - Else if `delay_min > 0`: `+Xm`
+  - Else: leave the badge row blank. Train #2 stays at `y=80` either way.
+- Left content stays in `x=0..156`. The change column starts at `x=160`.
 
-### 5.3 Train #2, next (`y: 66..102`)
+### 5.3 Train #2, next (`y: 80..95`)
 
 Applies to `departures[1]` when `count >= 2`.
 
-- Time: `scheduled`, `setTextSize(2)`, cursor `(2, 74)`. Width is 60 px, height 16 px. Always render the planned `scheduled` time. Same black/red rule as train #1.
-- Status beside the time, size 2, right-aligned with a 2 px margin:
-  - If `cancelled`: red `ODW`, cursor `(174, 74)`
-  - Else if `delay_min > 0`: red `+Xm`
-  - Else: leave the right side empty
+- Time: `scheduled`, `setTextSize(2)`, cursor `(2, 80)`. Width is 60 px, height 16 px. Always render the planned `scheduled` time. Same black/red rule as train #1.
+- Status immediately after the time, size 2, red, cursor `(68, 80)`:
+  - If `cancelled`: `ODW`
+  - Else if `delay_min > 0`: `+Xm`
+  - Else: leave the badge empty
+- `+100m` ends at `x=127`, before `x=156`.
 
 If only one departure exists, leave the train #2 band blank. If `count == 0`, use the empty screen in §5.4.
 
+### 5.3.1 Right-edge change column
+
+One column, two rows, glued to the right edge below the header. Outer box `x=160..211`, `y=15..103`. Draw it on the success screen and the empty screen. Do not draw it on the error screen.
+
+```
+drawRect(160, 15, 52, 89, INKPLATE2_BLACK)
+drawFastHLine(160, 59, 52, INKPLATE2_BLACK)
+```
+
+- Top row label `ZMIANA` at size 1, value from `perm_change_days`
+- Bottom row label `TYMCZ` at size 1, value from `temp_change_until` (`do D.MM`, size 1, always red) or else `temp_change_days`
+- `null` / missing → `-` size 2 black
+- `0` → `dzis` size 2 red
+- `1..7` → `{n}d` size 2 red
+- `8..999` → `{n}d` size 2 black
+- `> 999` → `999d`
+- Horizontal centering: `x = 161 + (50 - text_width) / 2`
+- Exact pixels, formatter, and sketches: [`docs/inkplate-change-table-plan.md`](inkplate-change-table-plan.md) §6
+
 ### 5.4 Edge states
 
-**Empty `departures`:** header as in §5.1, then size 2 black `Brak pociagow` centered vertically, and size 1 `generated_at` clock under it.
+**Empty `departures`:** header as in §5.1, then size 2 black `Brak` at `(2, 32)` and `pociagow` at `(2, 52)`, size 1 clock at `(2, 72)`, plus the change column.
 
 **Wi-Fi / HTTP / JSON error:** two-line error card, then deep sleep immediately.
 
@@ -363,9 +397,10 @@ Hash the rendered content with FNV-1a 32-bit over a canonical ASCII string:
 - `screen_kind`
 - departure `count`
 - for each of the up to 2 departures: `scheduled`, `delay_min`, `cancelled`
+- countdown suffix `|p=<perm or ->|t=<temp days or ->|u=<until or ->`
 - for an error screen: the error kind and HTTP status
 
-Leave `generated_at`, the header `HH:MM`, `estimated`, and `in_minutes` out of the hash. Those values can change on a successful fetch even when the visible planned times are unchanged. An unchanged hash means the panel already shows the correct frame. The header clock then stays at the last actual refresh, which is the intended meaning of that field.
+The success canonical buffer is 160 bytes. Empty screens use the same countdown suffix, because the empty screen now draws the column. Leave `generated_at`, the header `HH:MM`, `estimated`, and `in_minutes` out of the hash. Those values can change on a successful fetch even when the visible planned times are unchanged. An unchanged hash means the panel already shows the correct frame. The header clock then stays at the last actual refresh, which is the intended meaning of that field. Countdown fields do not affect sleep calculation.
 
 Refresh rules, applied **day and night**:
 
@@ -435,6 +470,7 @@ JSON parsing:
 - extra unknown keys ignored, including `estimated`, `train_number`, `carrier`, `platform`, and `track`
 - changing `estimated` alone does not change the parsed `scheduled` value
 - more than two array items truncated to two
+- optional countdown fields: present ints, `temp_change_until="6.02"` / `"30.11"`, all-null, absent keys, wrong types, negative days, and bad `D.MM` shapes. Missing or invalid countdown values do not fail the parse.
 
 Polish → ASCII:
 
@@ -460,6 +496,8 @@ Content hash and skip-refresh:
 
 - two payloads that differ only in `generated_at`, `in_minutes`, `estimated`, `train_number`, `carrier`, `platform`, or `track` produce the same hash
 - changing `count`, `scheduled`, `delay_min`, or `cancelled` changes the hash
+- changing `perm_change_days`, `temp_change_days`, or `temp_change_until` changes the hash; absent keys and explicit JSON `null`s hash equal; empty-screen hash changes when a countdown field changes
+- `format_change_cell` and `change_col_text_x` cover the §6 text, color, and centering cases
 - matching `screen_kind` and hash → skip refresh, day and night
 - cold boot, hash/kind change, or error recovery → refresh
 - repeated identical error kind/status → skip refresh
@@ -471,10 +509,11 @@ Content hash and skip-refresh:
 3. `pio run -e inkplate2 -t upload` and open the serial monitor at 115200.
 4. On the physical panel, verify:
    - header `STANIATKI -> KRAKOW` and the last-refresh `HH:MM`
-   - train #1 large planned `scheduled` time, with red `+Xm` or size-1 `ODWOLANY` beside it when needed, and no clipping at 212 px. A delayed train keeps the planned clock in red
-   - train #2 smaller planned `scheduled` time, with red `+Xm` or `ODW` beside it when needed
+   - train #1 large planned `scheduled` time, with red `+Xm` or `ODWOLANY` under it at `(2, 58)`, and no clipping at 212 px. A delayed train keeps the planned clock in red
+   - train #2 smaller planned `scheduled` time at `y=80`, with red `+Xm` or `ODW` starting at `x=68`
+   - right-edge column `ZMIANA` / `TYMCZ` with countdown values from the API
    - no carrier, train number, platform, track, or `in_minutes` on screen
-   - `Brak pociagow` when the API returns an empty list
+   - `Brak` / `pociagow` in the left area when the API returns an empty list, with the column still drawn
    - `BLAD POLACZENIA` with the API stopped or the SSID wrong, then a new wake about 5 minutes later
    - a second identical error wake that does not flicker the panel
 5. Serial log must show Wi-Fi connect, HTTP status, parse result, whether the panel refreshed, `in_minutes` of the sleep target, computed sleep seconds, then silence until the next timer wake.
@@ -498,7 +537,8 @@ Firmware implementation is done only when all of the following are true:
 - [ ] The board uploads over CH340C and the serial monitor works at 115200.
 - [ ] Live `GET /api/v1/departures?limit=2` renders on the 212×104 panel with the layout in §5.
 - [ ] The panel shows only the two planned `scheduled` times plus delay/cancellation status. A delayed train keeps that planned time in red with a `+Xm` badge. Carrier, train number, platform, track, and `in_minutes` stay off screen.
-- [ ] Train #1 status text, including `ODWOLANY`, fits inside 212 px with zero clipping.
+- [ ] Train #1 status text, including `ODWOLANY`, fits inside the left area (`x=0..156`) with zero clipping.
+- [ ] The right-edge change column matches [`docs/inkplate-change-table-plan.md`](inkplate-change-table-plan.md) §6.
 - [ ] Wi-Fi is disconnected before deep sleep. Error paths sleep 5 minutes and do not retry in a tight loop.
 - [ ] Sleep duration comes from `compute_sleep_seconds` and the next non-cancelled `in_minutes`. `in_minutes` is parsed, never drawn, and never hashed. It still follows the effective `departure_at`, so a delayed train keeps the board asleep until that train actually departs.
 - [ ] Day and night, matching `screen_kind` and content hash skip `display.display()`. Cold boot, hash/kind change, and error recovery redraw. Repeated identical errors skip redraw.

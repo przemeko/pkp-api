@@ -1,6 +1,6 @@
 # PKP API v1 — Cursor implementation plan
 
-This document is the executable specification for v1. Implement it as written. Do not add caching, extra routes, or extra response fields unless this plan says so. SQLite stores the upstream PLK call log described in §10 and, for monitoring only, the timetable-watch tables described in [`docs/timetable-changes-plan.md`](timetable-changes-plan.md). `/api/v1/departures` still fetches live PLK data on every request.
+This document is the executable specification for v1. Implement it as written. Do not add caching, extra routes, or extra response fields unless this plan says so. SQLite stores the upstream PLK call log described in §10 and, for monitoring only, the timetable-watch tables described in [`docs/timetable-changes-plan.md`](timetable-changes-plan.md). `/api/v1/departures` still fetches live PLK data on every request. Additive countdown fields on that same departures response are specified in [`docs/inkplate-change-table-plan.md`](inkplate-change-table-plan.md).
 
 Verified against PKP PLK OpenAPI `v1.4.2` (`https://pdp-api.plk-sa.pl/swagger/v1/swagger.json`) on 2026-12-27.
 
@@ -146,6 +146,9 @@ Exact top-level schema:
   "from": "Staniątki",
   "to": "Kraków Główny",
   "generated_at": "2026-12-27T16:52:00+01:00",
+  "perm_change_days": null,
+  "temp_change_days": null,
+  "temp_change_until": null,
   "departures": []
 }
 ```
@@ -157,7 +160,12 @@ Top-level fields:
 | `from` | string | `FROM_STATION_NAME`. |
 | `to` | string | `TO_STATION_NAME`. |
 | `generated_at` | string | Current time in `Europe/Warsaw`, ISO-8601 with numeric offset (example winter: `+01:00`, summer: `+02:00`). Seconds precision is enough. |
+| `perm_change_days` | int \| null | Days from today to the nearest upcoming significant persistent-class change (`persistent` or `next_annual_timetable_published`). `0` means that change’s `effective_date` is today. `null` when none exists, or when watch data is unusable. |
+| `temp_change_days` | int \| null | Days until the nearest upcoming significant temporary change starts, when no significant temporary change is active today. `null` when a temporary change is active, when none is upcoming, or when watch data is unusable. |
+| `temp_change_until` | string \| null | When a significant temporary change is active today, its `valid_to` as `D.MM` (day without a leading zero, month always two digits). Examples: `6.02`, `30.11`. `null` when no temporary change is active, or when watch data is unusable. |
 | `departures` | array | Zero or more departure objects, length `<= limit`, sorted by `departure_at` ascending. |
+
+The three countdown fields are always present on `200`. They are computed by SELECTing precomputed `timetable_changes` / `timetable_watch_meta` rows. Departures stay a live PKP PLK fetch. If the timetable tables are missing, empty, unreadable, or the watch is stale (`TIMETABLE_STALE_AFTER_HOURS`, default 48), the three fields are JSON `null` and the handler still returns `200` with the live train list. A timetable-read failure must never turn a successful departures response into `503`. Do not serve snapshots as departures. `temp_change_days` and `temp_change_until` are never both non-null. All three are `null` together when watch data is unusable. Error bodies (`missing_api_key`, `upstream_unavailable`) do not gain these fields. Selection rules, day-0 behaviour, and examples live in [`docs/inkplate-change-table-plan.md`](inkplate-change-table-plan.md) §3–§4.
 
 Each `departures[]` item:
 
@@ -181,6 +189,9 @@ Example success body:
   "from": "Staniątki",
   "to": "Kraków Główny",
   "generated_at": "2026-12-27T16:52:00+01:00",
+  "perm_change_days": 77,
+  "temp_change_days": 14,
+  "temp_change_until": null,
   "departures": [
     {
       "train_number": "43312",
@@ -574,6 +585,7 @@ If a test needs pagination, return `hasNextPage=true` on page 1 and the remainin
    - list is sorted by `departure_at` ascending
    - default `limit=3` is respected when more than 3 future trains exist
    - top-level `from`, `to`, `generated_at` are present and `generated_at` has a Warsaw offset
+   - top-level `perm_change_days`, `temp_change_days`, and `temp_change_until` are present (`null` when the watch DB is empty)
 
 3. **Cancelled train**
    Operations row with `trainStatus == "X"` and from-station `isCancelled == true`.
@@ -631,7 +643,7 @@ Cursor is done only when all of the following are true:
 - [ ] `curl -sS http://127.0.0.1:8000/health` returns `200` `{"status":"ok"}`.
 - [ ] Live `curl -sS "http://127.0.0.1:8000/api/v1/departures?limit=3"` with a real `PLK_API_KEY` returns `200` and JSON matching §4.2.
 - [ ] `PLK_API_KEY` is absent from git, logs, and example files (placeholder only in `.env.example`).
-- [ ] No departures cache, response cache, or `stale` field exists. SQLite stores the `plk_logs` upstream call log and timetable-watch monitoring tables; `/api/v1/departures` never reads those snapshots.
+- [ ] No departures cache, response cache, or `stale` field exists. SQLite stores the `plk_logs` upstream call log and timetable-watch monitoring tables. `/api/v1/departures` never reads `timetable_snapshots` and never serves snapshots as trains. It may SELECT countdown fields from `timetable_changes` / `timetable_watch_meta`; missing or stale watch data yields three `null` fields and HTTP `200`.
 - [ ] `uv.lock` is committed.
 - [ ] `AGENTS.md` still matches the implemented commands and layout.
 
@@ -639,7 +651,7 @@ Cursor is done only when all of the following are true:
 
 ## 10. Upstream PLK call log
 
-Every HTTP response from PKP PLK (`/api/v1/schedules` and each `/api/v1/operations` page) is recorded in SQLite at `PLK_LOG_DB_PATH`. This is a call log only. Departures responses still come from live upstream calls. The same file also holds timetable-watch tables (`timetable_snapshots`, `timetable_changes`, `timetable_watch_meta`); those tables never answer `/api/v1/departures`. Read-only monitoring endpoints `GET /api/v1/timetable-changes` and `GET /api/v1/timetable-changes/next` SELECT precomputed `timetable_changes` rows only.
+Every HTTP response from PKP PLK (`/api/v1/schedules` and each `/api/v1/operations` page) is recorded in SQLite at `PLK_LOG_DB_PATH`. This is a call log only. Departures train objects still come from live upstream calls. The same file also holds timetable-watch tables (`timetable_snapshots`, `timetable_changes`, `timetable_watch_meta`). `/api/v1/departures` may SELECT countdown fields from `timetable_changes` and `timetable_watch_meta`; it must not read `timetable_snapshots` or serve snapshots as departures. A missing, stale, or unreadable watch yields `perm_change_days`, `temp_change_days`, and `temp_change_until` as JSON `null` and still returns `200`. Read-only monitoring endpoints `GET /api/v1/timetable-changes` and `GET /api/v1/timetable-changes/next` SELECT precomputed `timetable_changes` rows only.
 
 Timeouts and connection errors produce no HTTP response, so they are **not** inserted. Non-2xx responses, including `429`, **are** inserted, then mapped to `503` `{"error": "upstream_unavailable"}` as usual.
 
