@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily PKP timetable watch
+
+[Timer]
+OnCalendar=*-*-* 07:30:00
+Persistent=true
+Unit=pkp-api-timetable-watch.service
+
+[Install]
+WantedBy=timers.target

@@ -1,6 +1,6 @@
 # PKP API v1 — Cursor implementation plan
 
-This document is the executable specification for v1. Implement it as written. Do not add caching, extra routes, or extra response fields unless this plan says so. SQLite is allowed only for the upstream PLK call log described in §10.
+This document is the executable specification for v1. Implement it as written. Do not add caching, extra routes, or extra response fields unless this plan says so. SQLite stores the upstream PLK call log described in §10 and, for monitoring only, the timetable-watch tables described in [`docs/timetable-changes-plan.md`](timetable-changes-plan.md). `/api/v1/departures` still fetches live PLK data on every request.
 
 Verified against PKP PLK OpenAPI `v1.4.2` (`https://pdp-api.plk-sa.pl/swagger/v1/swagger.json`) on 2026-12-27.
 
@@ -17,7 +17,7 @@ Hard scope for v1:
 - Timezone: `Europe/Warsaw`.
 - Route: Staniątki (`stationId=79632`) → Kraków Główny (`stationId=80416`) only.
 - Direct trains only. A connecting journey is out of scope.
-- **Live queries on every request.** No in-memory cache, no HTTP cache, no departures cache, no `stale` field. SQLite stores only a log of upstream PLK calls.
+- **Live queries on every request.** No in-memory cache, no HTTP cache, no departures cache, no `stale` field. SQLite stores the upstream PLK call log and timetable-watch snapshots used only by the daily monitoring job.
 - Minimal, flat, readable codebase. No repository/service/factory layers.
 - Docker (`Dockerfile` + `docker-compose.yml`) for local runs. Production target remains a Proxmox LXC, but v1 only needs to run locally and in Docker.
 
@@ -25,8 +25,9 @@ Out of scope for v1:
 
 - Other station pairs, reverse direction, or multi-leg journeys.
 - Authentication of *this* API (the ESP32 calls it on a trusted LAN).
-- Rate-limit dashboards, metrics, or background refresh jobs.
+- Rate-limit dashboards or metrics.
 - Caching of schedules, operations, or `/api/v1/departures` responses.
+- Serving timetable snapshots as departures. Timetable-change monitoring is specified separately in [`docs/timetable-changes-plan.md`](timetable-changes-plan.md).
 
 PKP PLK Basic keys are limited (100 requests/hour, 1000/day). Each `/api/v1/departures` call makes at least two upstream requests (`schedules` + `operations`, plus extra `operations` pages if needed). That is accepted for v1 because the owner asked for exact live data.
 
@@ -87,7 +88,7 @@ Read configuration once at process start from the environment. Support a local `
 | `TO_STATION_ID` | no | `80416` | Kraków Główny. Integer. |
 | `FROM_STATION_NAME` | no | `Staniątki` | Copied into response field `from`. |
 | `TO_STATION_NAME` | no | `Kraków Główny` | Copied into response field `to`. |
-| `PLK_LOG_DB_PATH` | no | `/var/lib/pkp-api/plk_logs.db` | SQLite file for the upstream PLK call log. |
+| `PLK_LOG_DB_PATH` | no | `/var/lib/pkp-api/plk_logs.db` | SQLite file for the upstream PLK call log and timetable-watch tables. |
 
 `.env.example` must contain placeholders only:
 
@@ -630,7 +631,7 @@ Cursor is done only when all of the following are true:
 - [ ] `curl -sS http://127.0.0.1:8000/health` returns `200` `{"status":"ok"}`.
 - [ ] Live `curl -sS "http://127.0.0.1:8000/api/v1/departures?limit=3"` with a real `PLK_API_KEY` returns `200` and JSON matching §4.2.
 - [ ] `PLK_API_KEY` is absent from git, logs, and example files (placeholder only in `.env.example`).
-- [ ] No departures cache, response cache, or `stale` field exists. SQLite is used only for the `plk_logs` upstream call log.
+- [ ] No departures cache, response cache, or `stale` field exists. SQLite stores the `plk_logs` upstream call log and timetable-watch monitoring tables; `/api/v1/departures` never reads those snapshots.
 - [ ] `uv.lock` is committed.
 - [ ] `AGENTS.md` still matches the implemented commands and layout.
 
@@ -638,7 +639,7 @@ Cursor is done only when all of the following are true:
 
 ## 10. Upstream PLK call log
 
-Every HTTP response from PKP PLK (`/api/v1/schedules` and each `/api/v1/operations` page) is recorded in SQLite at `PLK_LOG_DB_PATH`. This is a call log only. Departures responses still come from live upstream calls.
+Every HTTP response from PKP PLK (`/api/v1/schedules` and each `/api/v1/operations` page) is recorded in SQLite at `PLK_LOG_DB_PATH`. This is a call log only. Departures responses still come from live upstream calls. The same file also holds timetable-watch tables (`timetable_snapshots`, `timetable_changes`, `timetable_watch_meta`); those tables never answer `/api/v1/departures`. Read-only monitoring endpoints `GET /api/v1/timetable-changes` and `GET /api/v1/timetable-changes/next` SELECT precomputed `timetable_changes` rows only.
 
 Timeouts and connection errors produce no HTTP response, so they are **not** inserted. Non-2xx responses, including `429`, **are** inserted, then mapped to `503` `{"error": "upstream_unavailable"}` as usual.
 

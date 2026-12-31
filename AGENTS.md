@@ -63,10 +63,16 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
 │   ├── config.py
 │   ├── plk_client.py
 │   ├── departures.py
-│   └── plk_logs.py
+│   ├── plk_logs.py
+│   ├── holidays.py
+│   ├── timetable.py
+│   ├── timetable_watch.py
+│   └── data/plk_corrections.json
 └── tests/
     ├── test_api.py
-    └── test_plk_logs.py
+    ├── test_plk_logs.py
+    ├── test_timetable_watch.py
+    └── test_timetable_changes_api.py
 ```
 
 - Local commands:
@@ -74,8 +80,11 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
 ```
 uv sync
 uv run pytest
+uv run python -m app.timetable_watch
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
 docker compose up --build
 curl -sS http://127.0.0.1:8000/health
 curl -sS "http://127.0.0.1:8000/api/v1/departures?limit=3"
+curl -sS http://127.0.0.1:8000/api/v1/timetable-changes
+curl -sS http://127.0.0.1:8000/api/v1/timetable-changes/next
 ```

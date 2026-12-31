@@ -7,6 +7,10 @@ APP_DIR=/opt/pkp-api
 ENV_FILE=/etc/pkp-api.env
 UNIT_SRC="${APP_DIR}/deploy/pkp-api.service"
 UNIT_DST=/etc/systemd/system/pkp-api.service
+WATCH_SERVICE_SRC="${APP_DIR}/deploy/pkp-api-timetable-watch.service"
+WATCH_SERVICE_DST=/etc/systemd/system/pkp-api-timetable-watch.service
+WATCH_TIMER_SRC="${APP_DIR}/deploy/pkp-api-timetable-watch.timer"
+WATCH_TIMER_DST=/etc/systemd/system/pkp-api-timetable-watch.timer
 PYTHON_DIR=/opt/uv-python
 UV_BIN=/usr/local/bin/uv
 SERVICE_USER=pkp-api
@@ -80,6 +84,16 @@ if [[ ! -f "${UNIT_SRC}" ]]; then
   exit 1
 fi
 
+if [[ ! -f "${WATCH_SERVICE_SRC}" ]]; then
+  echo "missing ${WATCH_SERVICE_SRC}" >&2
+  exit 1
+fi
+
+if [[ ! -f "${WATCH_TIMER_SRC}" ]]; then
+  echo "missing ${WATCH_TIMER_SRC}" >&2
+  exit 1
+fi
+
 install -d -o "${SERVICE_USER}" -g "${SERVICE_USER}" -m 755 "${APP_DIR}/.cache/uv"
 cd "${APP_DIR}"
 run_as_app "${UV_BIN}" sync --frozen --no-dev --python-preference only-managed
@@ -109,14 +123,25 @@ if ! systemctl restart pkp-api; then
 fi
 
 health_body=""
+healthy=0
 for _ in 1 2 3 4 5; do
   if health_body="$(curl -fsS "${HEALTH_URL}")"; then
-    printf '%s\n' "${health_body}"
-    exit 0
+    healthy=1
+    break
   fi
   sleep 1
 done
 
-echo "health check failed: ${HEALTH_URL}" >&2
-journalctl -u pkp-api -n 30 --no-pager >&2
-exit 1
+if [[ "${healthy}" -ne 1 ]]; then
+  echo "health check failed: ${HEALTH_URL}" >&2
+  journalctl -u pkp-api -n 30 --no-pager >&2
+  exit 1
+fi
+
+install -m 644 "${WATCH_SERVICE_SRC}" "${WATCH_SERVICE_DST}"
+install -m 644 "${WATCH_TIMER_SRC}" "${WATCH_TIMER_DST}"
+systemctl daemon-reload
+systemctl enable --now pkp-api-timetable-watch.timer
+
+printf '%s\n' "${health_body}"
+exit 0
