@@ -2,7 +2,7 @@
 
 Lightweight HTTP API that serves upcoming direct train departures from Staniątki to Kraków Główny for an Inkplate 2 display.
 
-The v1 contract and PKP PLK integration details live in [`docs/api-plan.md`](docs/api-plan.md). Timetable-change monitoring follows [`docs/timetable-changes-plan.md`](docs/timetable-changes-plan.md). Inkplate 2 firmware lives in [`firmware/`](firmware/) and follows [`docs/firmware-plan.md`](docs/firmware-plan.md).
+The v1 contract and PKP PLK integration details live in [`docs/api-plan.md`](docs/api-plan.md). Timetable-change monitoring follows [`docs/timetable-changes-plan.md`](docs/timetable-changes-plan.md). Inkplate 2 firmware lives in [`firmware/`](firmware/) and follows [`docs/firmware-plan.md`](docs/firmware-plan.md). When the daily watch is fresh, `GET /api/v1/departures` also includes `perm_change_days`, `temp_change_days`, and `temp_change_until` for the panel countdown column ([`docs/inkplate-change-table-plan.md`](docs/inkplate-change-table-plan.md)).
 
 ## Local commands
 

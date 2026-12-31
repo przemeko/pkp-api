@@ -36,6 +36,61 @@ static uint32_t fnv1a32(const char *text) {
     return hash;
 }
 
+static bool is_d_mm(const char *text) {
+    if (text == nullptr) {
+        return false;
+    }
+    size_t length = strlen(text);
+    if (length < 4 || length > TEMP_CHANGE_UNTIL_MAX) {
+        return false;
+    }
+
+    size_t index = 0;
+    if (text[index] < '0' || text[index] > '9') {
+        return false;
+    }
+    index += 1;
+    if (text[index] >= '0' && text[index] <= '9') {
+        index += 1;
+    }
+    if (text[index] != '.') {
+        return false;
+    }
+    index += 1;
+    if (text[index] < '0' || text[index] > '9') {
+        return false;
+    }
+    index += 1;
+    if (text[index] < '0' || text[index] > '9') {
+        return false;
+    }
+    index += 1;
+    return text[index] == '\0';
+}
+
+static void parse_optional_change_fields(JsonDocument &doc, DeparturesResponse *out) {
+    if (doc["perm_change_days"].is<int>()) {
+        int days = doc["perm_change_days"].as<int>();
+        if (days >= 0) {
+            out->has_perm_change_days = true;
+            out->perm_change_days = days;
+        }
+    }
+    if (doc["temp_change_days"].is<int>()) {
+        int days = doc["temp_change_days"].as<int>();
+        if (days >= 0) {
+            out->has_temp_change_days = true;
+            out->temp_change_days = days;
+        }
+    }
+    if (doc["temp_change_until"].is<const char *>()) {
+        const char *until = doc["temp_change_until"].as<const char *>();
+        if (until != nullptr && is_d_mm(until)) {
+            copy_cstr(out->temp_change_until, sizeof(out->temp_change_until), until);
+        }
+    }
+}
+
 static bool parse_kept_departure(JsonObject item, Departure *out) {
     if (item["scheduled"].isNull() || !item["scheduled"].is<const char *>()) {
         return false;
@@ -98,6 +153,7 @@ bool parse_departures_json(const char *json, size_t length, DeparturesResponse *
         kept += 1;
     }
     out->count = kept;
+    parse_optional_change_fields(doc, out);
     return true;
 }
 
@@ -167,7 +223,7 @@ uint8_t screen_kind_for_success(const DeparturesResponse &resp) {
 }
 
 uint32_t content_hash_success(uint8_t screen_kind, const DeparturesResponse &resp) {
-    char canonical[96];
+    char canonical[160];
     int written = snprintf(canonical, sizeof(canonical), "k=%u|n=%d", screen_kind, resp.count);
     if (written < 0) {
         written = 0;
@@ -193,6 +249,33 @@ uint32_t content_hash_success(uint8_t screen_kind, const DeparturesResponse &res
         if (static_cast<size_t>(written) >= sizeof(canonical)) {
             break;
         }
+    }
+
+    char perm[12];
+    char temp[12];
+    const char *until = "-";
+    if (resp.has_perm_change_days) {
+        snprintf(perm, sizeof(perm), "%d", resp.perm_change_days);
+    } else {
+        copy_cstr(perm, sizeof(perm), "-");
+    }
+    if (resp.has_temp_change_days) {
+        snprintf(temp, sizeof(temp), "%d", resp.temp_change_days);
+    } else {
+        copy_cstr(temp, sizeof(temp), "-");
+    }
+    if (resp.temp_change_until[0] != '\0') {
+        until = resp.temp_change_until;
+    }
+    if (written >= 0 && static_cast<size_t>(written) < sizeof(canonical)) {
+        snprintf(
+            canonical + written,
+            sizeof(canonical) - static_cast<size_t>(written),
+            "|p=%s|t=%s|u=%s",
+            perm,
+            temp,
+            until
+        );
     }
     return fnv1a32(canonical);
 }
