@@ -10,10 +10,10 @@ This planning change is docs only. Application code, firmware, tests, `docs/api-
 
 ## 1. Goal & scope
 
-On the Inkplate 2 (212×104 px, 3-color e-paper) draw a small 2-cell table:
+On the Inkplate 2 (212×104 px, 3-color e-paper) draw a one-column, two-row change table glued to the right edge:
 
-- **Left cell:** countdown in days to the nearest upcoming **persistent** significant timetable change.
-- **Right cell:** countdown in days to the nearest upcoming **temporary** significant change, or that change’s end date while it is active today.
+- **Top row:** countdown in days to the nearest upcoming **persistent** significant timetable change.
+- **Bottom row:** countdown in days to the nearest upcoming **temporary** significant change, or that change’s end date while it is active today.
 
 Hard scope:
 
@@ -44,41 +44,50 @@ Out of scope: see §12.
 | Minor rows | `significant = 0` is ignored for both cells. |
 | Revisions | `kind = revision` is ignored. |
 | Special days | The watch job already refuses to insert a change whose `effective_date` is a special day. The departures reader does not re-check holidays. It trusts stored rows. |
-| Firmware table | Bottom-right, after a measured layout shift of train #2. Exact pixels in §6. |
+| Firmware table | One column, two rows, glued to the right edge below the header. Outer box `x=160..211`, `y=15..103`. Exact pixels in §6. |
+| Left content | Trains, badges, and the empty-state text stay in `x=0..156`. The column starts at `x=160`. |
+| Train #1 badge | Moved under the size-4 time, left-aligned at `x=2`, `y=58`, size 2, red. `ODWOLANY` at size 2 is 96 px and ends at `x=97`, so the full word stays. |
+| Train #2 | Fixed `y=80`. Badge sits immediately after the time at `x=68`, size 2. The badge row under train #1 stays reserved even when train #1 is on time, so train #2 never jumps. |
 | Active temporary text | `do D.MM` at size 1 on one line. Two-line split is rejected: the value band is 16 px and size-1 text is 8 px, so one line fits and stays readable. |
+| Empty screen | `Brak pociagow` at size 2 is 156 px, too wide for the left area with a margin. Draw it as two size-2 lines, `Brak` and `pociagow`. Draw the column on the empty screen. |
 | Alert color | `CHANGE_ALERT_DAYS = 7` in `firmware/include/config.h`. |
 | Power | Same wake schedule. Hash includes the three fields. |
 
 ### 2.1 Why `next_annual_timetable_published` counts as persistent
 
-The left cell answers “when does the lasting timetable change?”. A newly published annual timetable is a lasting change (`significant = 1`, `valid_to = null`). Counting only `kind = 'persistent'` would hide 12 Dec 2027 once that row exists. Include it in the persistent SELECT. It never belongs in the temporary cell.
+The top row answers “when does the lasting timetable change?”. A newly published annual timetable is a lasting change (`significant = 1`, `valid_to = null`). Counting only `kind = 'persistent'` would hide 12 Dec 2027 once that row exists. Include it in the persistent SELECT. It never belongs in the temporary cell.
 
 ### 2.2 Why several active temporary rows pick the latest `valid_to`
 
-Two significant temporary edits can overlap (example shape: one train shifted 10–16 Jan, another shifted 10 Jan–6 Feb). The right cell then answers “until when is a temporary timetable still different from the normal diagram?”. The latest `valid_to` is the conservative end of that disruption. Tie-break: later `effective_date`, then larger `id`.
+Two significant temporary edits can overlap (example shape: one train shifted 10–16 Jan, another shifted 10 Jan–6 Feb). The bottom row then answers “until when is a temporary timetable still different from the normal diagram?”. The latest `valid_to` is the conservative end of that disruption. Tie-break: later `effective_date`, then larger `id`.
 
-### 2.3 Why train #2 moves
+### 2.3 Why the right-edge column replaces the old badge positions
 
 Verified against current `firmware/src/display_ui.cpp`:
 
-- Train #1 time: size 4 at `(2, 22)`, box `x=2..121`, `y=22..53`.
-- Train #1 cancel badge: size 1 `ODWOLANY` at `(162, 34)`, box `x=162..209`, `y=34..41`.
-- Train #1 delay badge: size 2 `+Xm` at `y=30`, box `y=30..45`, right-aligned. `+100m` is 60 px, so `x=150..209`.
-- Train #2 time: size 2 at `(2, 74)`, box `x=2..61`, `y=74..89`.
-- Train #2 badges: size 2 at `y=74`, box `y=74..89`, right-aligned. `ODW` and `+5m` occupy `x=174..209`. `+10m` / `+99m` occupy `x=162..209`.
-- Empty screen: size 2 `Brak pociagow` centered at `y=44`, box `x=28..183`, `y=44..59`. Size 1 clock centered at `y=66`.
+- Header title: size 1 `STANIATKI -> KRAKOW` at `(2, 3)`, box `x=2..115`, `y=3..10`. 19 chars × 6 px = 114 px.
+- Header clock: size 1 `HH:MM` at `y=3`, right-aligned with a 2 px margin. `x = 212 - 2 - 30 = 180`, box `x=180..209`, `y=3..10`.
+- Header divider: `drawFastHLine(0, 14, 212)`, so `y=14`.
+- Train #1 time: size 4 at `(2, 22)`, box `x=2..121`, `y=22..53`. Unchanged.
+- Train #1 cancel badge today: size 1 `ODWOLANY` at `(162, 34)`, box `x=162..209`, `y=34..41`. That box sits inside the new column.
+- Train #1 delay badge today: size 2 `+Xm` at `y=30`, right-aligned. `+100m` occupies `x=150..209`. That also sits inside the new column.
+- Train #2 time today: size 2 at `(2, 74)`, box `x=2..61`, `y=74..89`.
+- Train #2 badges today: size 2 at `y=74`, right-aligned, `x` up to 209. Those badges sit inside the new column.
+- Empty screen today: size 2 `Brak pociagow` centered at `y=44`, box `x=28..183`, `y=44..59`. Size 1 clock centered at `y=66`. Both cross `x=160`.
 
-A table at the requested `x≈120..210`, `y≈60..100` would cover the train #2 `+Xm` / `ODW` badges and the empty-screen clock. Train #1 badges end at `y=45`, so the table can start at `y=56` without touching train #1.
+A column glued to the right edge, `x=160..211`, `y=15..103`, covers every current right-aligned badge and the current empty-state text. The header clock ends at `y=10`, above the column, so the clock may stay where it is.
 
 Chosen adjustment, documented in §6:
 
-1. Keep train #1, header, and train #1 badges exactly as they are today.
-2. Place the table at `x=107..209`, `y=56..86`.
-3. Move train #2 (time and badges) from `y=74` to `y=88`. Badges stay size 2 and right-aligned. They occupy `y=88..103` and do not meet the table (`y` ends at 86).
-4. On the empty screen, move `Brak pociagow` to `y=28` and the clock to `y=48` so both sit above the table. Draw the table on the empty screen as well: the countdown does not depend on remaining trains today.
-5. Do not draw the table on the error screen. That path has no parsed JSON.
+1. Keep the header title, header clock, header divider, and train #1 time exactly as they are today.
+2. Place the change column at `x=160..211`, `y=15..103`. Inner width is 50 px (`x=161..210`).
+3. Move the train #1 badge under the time: left-aligned at `(2, 58)`, size 2, red. `ODWOLANY` at size 2 is 96 px (`x=2..97`) and fits in the left area, so the full word stays. Size 1 and `ODWOL.` are unnecessary.
+4. Keep train #2 at a fixed `y=80`. Place its badge immediately after the time at `x=68`, size 2. `+100m` is 60 px and ends at `x=127`, before `x=156`.
+5. Reserve the train #1 badge row even when there is no delay and no cancellation. Train #2 stays at `y=80`. A fixed e-paper layout is easier to scan than a layout that jumps when the badge appears.
+6. On the empty screen, draw `Brak` and `pociagow` as two size-2 lines in the left area, plus the clock under them. Draw the column on the empty screen as well: the countdown does not depend on remaining trains today.
+7. Do not draw the column on the error screen. That path has no parsed JSON.
 
-Inner cell width is **50 px**, not 45 px. Size-2 `dzis` is 48 px and size-1 `do 30.11` is 48 px. A 45 px cell cannot hold either string. With 50 px inner width, size-2 `343d` (48 px) also fits, so 3-digit days keep the `d` suffix.
+Inner width is **50 px**. Size-2 `dzis` is 48 px, size-2 `343d` is 48 px, and size-1 `do 30.11` is 48 px. All three fit with a 1 px inset on each side.
 
 ---
 
@@ -414,172 +423,245 @@ Add to `firmware/include/config.h`:
 | Constant | Value | Meaning |
 | --- | --- | --- |
 | `CHANGE_ALERT_DAYS` | `7` | Countdown values `0..7` are red. |
-| `CHANGE_TABLE_X` | `107` | Left edge of the table, inclusive. |
-| `CHANGE_TABLE_Y` | `56` | Top edge of the table, inclusive. |
-| `CHANGE_TABLE_W` | `103` | Outer width. Right edge inclusive = `209`. |
-| `CHANGE_TABLE_H` | `31` | Outer height. Bottom edge inclusive = `86`. |
-| `CHANGE_CELL_INNER_W` | `50` | Inner width of each cell. |
-| `TRAIN2_Y` | `88` | New train #2 baseline. Was `74`. |
+| `CHANGE_COL_X` | `160` | Left edge of the column, inclusive. |
+| `CHANGE_COL_Y` | `15` | Top edge of the column, inclusive. First row below the header divider at `y=14`. |
+| `CHANGE_COL_W` | `52` | Outer width. Right edge inclusive = `211`. |
+| `CHANGE_COL_H` | `89` | Outer height. Bottom edge inclusive = `103`. |
+| `CHANGE_COL_INNER_X` | `161` | First inner pixel. |
+| `CHANGE_COL_INNER_W` | `50` | Inner width of the column. |
+| `CHANGE_ROW_H` | `43` | Inner height of each row. |
+| `CHANGE_ROW1_INNER_Y` | `16` | First inner pixel of the top row. |
+| `CHANGE_SEP_Y` | `59` | 1 px separator between the two rows. |
+| `CHANGE_ROW2_INNER_Y` | `60` | First inner pixel of the bottom row. |
+| `LEFT_CONTENT_MAX_X` | `156` | Last x allowed for trains, badges, and empty-state text. |
+| `TRAIN1_BADGE_X` | `2` | Train #1 badge left edge. |
+| `TRAIN1_BADGE_Y` | `58` | Train #1 badge baseline, size 2. |
+| `TRAIN2_Y` | `80` | Fixed train #2 baseline. Was `74`. |
+| `TRAIN2_BADGE_X` | `68` | Train #2 badge left edge, immediately after the size-2 time. |
 | `TEMP_CHANGE_UNTIL_MAX` | `6` | Max stored chars; buffer size 7 including NUL. |
 
-`MAX_DEPARTURES` stays 2. Sleep constants stay unchanged.
+`MAX_DEPARTURES` stays 2. Sleep constants stay unchanged. `DISPLAY_WIDTH` stays 212. `DISPLAY_HEIGHT` stays 104.
 
 ### 6.1 Pixel map
 
 ```
-x: 0                                                              211
-y=0   +----------------------------------------------------------+
-      | STANIATKI -> KRAKOW                              16:52   |  header y=3, size 1
-y=14  |----------------------------------------------------------|  divider
-      |                                                          |
-y=22  | 08:14  (size 4, x=2..121, y=22..53)     +5m / ODWOLANY    |  train #1 badges unchanged
-y=53  |                                                          |
-y=56  |                               +------------+------------+|
-      |                               |  ZMIANA    |   TYMCZ    ||  labels size 1, y=58
-      |                               |   73d      |    10d     ||  values size 2, y=70
-y=86  |                               +------------+------------+|
-y=88  | 09:02  (size 2, x=2..61, y=88..103)              +3m     |  train #2, moved down from y=74
-y=103 |                                                          |
-      +----------------------------------------------------------+
+x: 0                                         156 160              211
+y=0   +--------------------------------------+---+----------------+
+      | STANIATKI -> KRAKOW            16:52 |   |                |  header y=3, size 1
+y=14  |--------------------------------------+---+----------------|  divider
+y=15  |                                      |   |+--------------+|
+y=22  | 08:14  (size 4, x=2..121, y=22..53)  |   ||    ZMIANA    ||  label size 1, y=24
+      |                                      |   ||     73d      ||  value size 2, y=34
+y=58  | +20m   (size 2, x=2.., y=58..73)     |   |+--------------+|  separator y=59
+y=60  |                                      |   ||    TYMCZ     ||  label size 1, y=68
+y=80  | 09:02  +3m  (size 2, y=80..95)       |   ||     10d      ||  value size 2, y=78
+      |        time x=2..61, badge x=68..    |   ||              ||
+y=103 |                                      |   |+--------------+|
+      +--------------------------------------+---+----------------+
 ```
 
-Table geometry, 1 px black grid:
+Column geometry, 1 px black border and 1 px separator:
 
 ```
-outer:     x=107..209, y=56..86     width 103, height 31
-left cell: inner x=108..157         50 px
-divider:   x=158
-right cell:inner x=159..208         50 px
-right pad: x=210..211               2 px, matches the existing 2 px screen margin
-top border y=56
-label band y=58..65                 size 1, 8 px
-gap        y=66..69
-value band y=70..85                 size 2 uses all 16 px; size 1 is vertically centered at y=74
-bottom     y=86
+outer:          x=160..211, y=15..103     width 52, height 89
+inner:          x=161..210                50 px
+top border:     y=15
+row 1 inner:    y=16..58                  43 px
+separator:      y=59
+row 2 inner:    y=60..102                 43 px
+bottom border:  y=103
+right border:   x=211
+left border:    x=160
+gap to left UI: x=157..159
 ```
+
+`1 + 43 + 1 + 43 + 1 = 89`. `15 + 89 - 1 = 103`. `160 + 52 - 1 = 211`.
 
 Draw:
 
 ```
-drawRect(107, 56, 103, 31, INKPLATE2_BLACK)
-drawFastVLine(158, 56, 31, INKPLATE2_BLACK)
+drawRect(160, 15, 52, 89, INKPLATE2_BLACK)
+drawFastHLine(160, 59, 52, INKPLATE2_BLACK)
 ```
 
-`drawRect` width/height are inclusive of the origin in Adafruit GFX (`drawRect(x, y, w, h)` paints `x .. x+w-1`). `107+103-1 = 209`. `56+31-1 = 86`.
+`drawRect(x, y, w, h)` paints `x .. x+w-1` and `y .. y+h-1`.
 
-Label centering inside a 50 px cell, size 1:
+Vertical centering inside a 43 px row. The content block is label 8 px + 2 px gap + value slot 16 px = 26 px. `(43 - 26) / 2 = 8`, with the leftover 1 px below the block.
 
-- `ZMIANA` = 6×6 = 36 px. Left cell text x = `108 + (50-36)/2 = 115`. Cursor `(115, 58)`.
-- `TYMCZ` = 5×6 = 30 px. Right cell text x = `159 + (50-30)/2 = 169`. Cursor `(169, 58)`.
+Top row, inner `y=16..58`:
 
-Value centering, size 2 (12 px per char):
+- Label cursor `y = 16 + 8 = 24`. Label occupies `y=24..31`.
+- Value slot `y=34..49`. Size-2 value cursor `y=34`.
+- Size-1 value (`do D.MM`) is centered in that 16 px slot: cursor `y = 34 + (16-8)/2 = 38`.
+- Space below the value slot: `y=50..58`.
 
-- `73d` = 36 px. Left x = `108 + (50-36)/2 = 115`. Cursor `(115, 70)`.
-- `10d` = 36 px. Right x = `159 + 7 = 166`. Cursor `(166, 70)`.
-- `dzis` = 48 px. Left x = `108 + 1 = 109`. Fits with 1 px inset each side.
-- `343d` = 48 px. Same 1 px inset.
-- `-` = 12 px. Center in the cell.
+Bottom row, inner `y=60..102`:
 
-Value centering, size 1 (`do 6.02` / `do 30.11`):
+- Label cursor `y = 60 + 8 = 68`. Label occupies `y=68..75`.
+- Value slot `y=78..93`. Size-2 value cursor `y=78`.
+- Size-1 value cursor `y = 78 + 4 = 82`.
+- Space below the value slot: `y=94..102`.
 
-- `do 6.02` = 7×6 = 42 px. Right x = `159 + (50-42)/2 = 163`. Cursor `(163, 74)`.
-- `do 30.11` = 8×6 = 48 px. Right x = `159 + 1 = 160`. Cursor `(160, 74)`.
+The label cursor stays fixed when the value switches from size 2 to size 1, so `TYMCZ` does not jump.
 
-Clearance checks against unchanged train #1:
+Horizontal centering inside inner `x=161..210` (50 px). Cursor x = `161 + (50 - text_width) / 2`.
 
-- Train #1 time ends `y=53`. Table starts `y=56`. Gap `y=54..55`.
-- Train #1 time ends `x=121`. Table starts `x=107`, but only from `y=56`, below the time. No overlap.
-- Train #1 `+Xm` / `ODWOLANY` end at `y=45` or `y=41`. Table starts `y=56`. Gap of at least 10 px.
-- Header divider is `y=14`. Unrelated.
+Labels, size 1:
 
-Clearance checks against moved train #2:
+- `ZMIANA` = 36 px. Cursor `(168, 24)`. Occupies `x=168..203`.
+- `TYMCZ` = 30 px. Cursor `(171, 68)`. Occupies `x=171..200`.
 
-- Table ends `y=86`. Train #2 starts `y=88`. Gap `y=87`.
-- Train #2 time occupies `x=2..61`, `y=88..103`. Table occupies `x=107..209`, `y=56..86`. No overlap.
-- Train #2 badges stay right-aligned at `y=88`, size 2, 2 px right margin. `+100m` occupies `x=150..209`, `y=88..103`. Entirely below the table.
-- Bottom of size-2 train #2 text is `y=103`. Last screen row is `y=103`. No clip.
+Values, size 2:
 
-Empty screen:
+- `73d` / `10d` = 36 px. Cursor x = `168`.
+- `7d` = 24 px. Cursor x = `161 + 13 = 174`.
+- `dzis` = 48 px. Cursor x = `162`. Occupies `x=162..209`. 1 px inset each side.
+- `343d` = 48 px. Same cursor x = `162`.
+- `-` = 12 px. Cursor x = `161 + 19 = 180`.
 
-- `Brak pociagow` size 2, cursor `(2, 28)`, box `x=2..157`, `y=28..43`. Left aligned so it cannot reach the table. The old centered position `x=28..183`, `y=44..59` collided with the table.
-- Clock size 1, cursor `(2, 48)`, box `y=48..55`. Table starts `y=56`.
-- Draw the same table at the same coordinates.
+Values, size 1:
 
-Error screen: unchanged. No table.
+- `do 6.02` = 42 px. Cursor `(165, 82)`.
+- `do 30.11` = 48 px. Cursor `(162, 82)`. Occupies `x=162..209`.
+
+Header clearance:
+
+- Title occupies `x=2..115`, `y=3..10`. Column starts at `x=160`, `y=15`. No overlap.
+- Clock occupies `x=180..209`, `y=3..10`. It sits above the column. The column top border is `y=15`. Gap `y=11..14`. No overlap.
+- Divider stays at `y=14` across the full width. The column starts on the next row.
+
+Train #1:
+
+- Time unchanged: cursor `(2, 22)`, size 4, box `x=2..121`, `y=22..53`. Ends 38 px left of the column.
+- Badge only when `cancelled` or `delay_min > 0`. Cursor `(2, 58)`, size 2, red, box `y=58..73`.
+- `ODWOLANY` size 2 = 96 px, box `x=2..97`.
+- `+5m` = 36 px, box `x=2..37`. `+10m` / `+99m` = 48 px, box `x=2..49`. `+100m` = 60 px, box `x=2..61`.
+- All of those end well before `x=156`.
+- Time ends `y=53`. Badge starts `y=58`. Gap `y=54..57`.
+- When train #1 is on time, leave `y=54..79` blank. Do not move train #2 up.
+
+Train #2, fixed `y=80`:
+
+- Time cursor `(2, 80)`, size 2, box `x=2..61`, `y=80..95`.
+- Badge cursor `(68, 80)`, size 2, red, same `y=80..95`.
+- 6 px gap between the time (`x` ends 61) and the badge (`x` starts 68).
+- `ODW` = 36 px, box `x=68..103`.
+- `+5m` = 36 px, box `x=68..103`.
+- `+10m` / `+99m` = 48 px, box `x=68..115`.
+- `+100m` = 60 px, box `x=68..127`. 29 px remain before `x=156`.
+- Badge row of train #1 ends `y=73`. Train #2 starts `y=80`. Gap `y=74..79`.
+- Train #2 ends `y=95`. Screen ends `y=103`.
+
+Empty screen, left area only, plus the same column:
+
+- Size 2 `Brak pociagow` is 13 × 12 = 156 px. At `x=2` it would occupy `x=2..157`, which crosses `LEFT_CONTENT_MAX_X`. Use two lines.
+- Line 1: `Brak`, size 2, cursor `(2, 32)`, box `x=2..49`, `y=32..47`.
+- Line 2: `pociagow`, size 2, cursor `(2, 52)`, box `x=2..97`, `y=52..67`.
+- Clock: size 1, cursor `(2, 72)`, box `x=2..31`, `y=72..79`.
+- All three stay inside `x=0..156` and `y=15..103`.
+
+Error screen: unchanged. No column. Current error strings may extend past `x=156`; that screen does not draw the column.
 
 ### 6.2 Worst-case sketches
 
 Three-digit persistent countdown, temporary still far, both black (`days > 7`):
 
 ```
-y=56  +------------+------------+
-      |  ZMIANA    |   TYMCZ    |
-      |  343d      |   120d     |   size 2, black, 48 px and 48 px
-y=86  +------------+------------+
+                 +--------+
+                 | ZMIANA |
+                 |  343d  |   size 2, black, 48 px
+                 +--------+
+                 | TYMCZ  |
+                 |  120d  |   size 2, black, 48 px
+                 +--------+
 ```
 
 Both inside the alert window, both red:
 
 ```
-y=56  +------------+------------+
-      |  ZMIANA    |   TYMCZ    |
-      |    7d      |    3d      |   size 2, INKPLATE2_RED
-y=86  +------------+------------+
+                 +--------+
+                 | ZMIANA |
+                 |   7d   |   size 2, INKPLATE2_RED
+                 +--------+
+                 | TYMCZ  |
+                 |   3d   |   size 2, INKPLATE2_RED
+                 +--------+
 ```
 
 Day 0 persistent, temporary active until 30.11, both red:
 
 ```
-y=56  +------------+------------+
-      |  ZMIANA    |   TYMCZ    |
-      |   dzis     | do 30.11   |   left size 2 red; right size 1 red
-y=86  +------------+------------+
+                 +--------+
+                 | ZMIANA |
+                 |  dzis  |   size 2, red, 48 px
+                 +--------+
+                 | TYMCZ  |
+                 |do 30.11|   size 1, red, 48 px
+                 +--------+
 ```
 
 No change / unusable watch:
 
 ```
-y=56  +------------+------------+
-      |  ZMIANA    |   TYMCZ    |
-      |    -       |    -       |   size 2, black
-y=86  +------------+------------+
+                 +--------+
+                 | ZMIANA |
+                 |   -    |   size 2, black
+                 +--------+
+                 | TYMCZ  |
+                 |   -    |   size 2, black
+                 +--------+
 ```
 
 Full success screen, two trains, train #1 delayed, train #2 on time, persistent in 73 days, temporary in 10 days:
 
 ```
- STANIATKI -> KRAKOW                              16:52
-----------------------------------------------------------
- 16:45                                         +20m
-                                      +--------+--------+
-                                      | ZMIANA | TYMCZ  |
-                                      |  73d   |  10d   |
-                                      +--------+--------+
- 17:40
+ STANIATKI -> KRAKOW                         16:52
+--------------------------------------------------+--------+
+ 16:45                                            | ZMIANA |
+                                                  |  73d   |
+ +20m                                             +--------+
+                                                  | TYMCZ  |
+ 17:40                                            |  10d   |
+                                                  +--------+
 ```
 
-`16:45` is red because `delay_min > 0`. `+20m` is red, size 2, right-aligned, `y=30`. Train #2 `17:40` is black at `y=88`. Table values black because 73 and 10 are both `> 7`.
+`16:45` is red because `delay_min > 0`. `+20m` is red, size 2, at `(2, 58)`. Train #2 `17:40` is black at `(2, 80)`. Column values are black because 73 and 10 are both `> 7`. The header clock stays at the top right, above the column.
 
-Full success screen, both trains delayed or cancelled, both countdowns red, temporary active:
+Train #1 cancelled, train #2 delayed `+100m`, both countdowns red, temporary active:
 
 ```
- STANIATKI -> KRAKOW                              07:15
-----------------------------------------------------------
- 08:14                                      ODWOLANY
-                                      +--------+--------+
-                                      | ZMIANA | TYMCZ  |
-                                      |  dzis  |do 30.11|
-                                      +--------+--------+
- 09:02                                          ODW
+ STANIATKI -> KRAKOW                         07:15
+--------------------------------------------------+--------+
+ 08:14                                            | ZMIANA |
+                                                  |  dzis  |
+ ODWOLANY                                         +--------+
+                                                  | TYMCZ  |
+ 09:02  +100m                                     |do 30.11|
+                                                  +--------+
 ```
 
-`ODWOLANY` stays at `(162, 34)`, above the table. `ODW` stays right-aligned at `y=88`, below the table.
+`08:14` and `ODWOLANY` are red. `ODWOLANY` is size 2 at `(2, 58)`, box `x=2..97`. `09:02` is red. `+100m` is size 2 at `(68, 80)`, box `x=68..127`. `dzis` is size 2 red. `do 30.11` is size 1 red.
+
+Empty screen:
+
+```
+ STANIATKI -> KRAKOW                         23:40
+--------------------------------------------------+--------+
+                                                  | ZMIANA |
+ Brak                                             |  73d   |
+ pociagow                                         +--------+
+ 23:40                                            | TYMCZ  |
+                                                  |  10d   |
+                                                  +--------+
+```
+
+`Brak` at `(2, 32)`, `pociagow` at `(2, 52)`, clock at `(2, 72)`. The column is drawn. Nothing in the left area crosses `x=156`.
 
 ### 6.3 Color and text rules
 
-Labels `ZMIANA` and `TYMCZ`: size 1, `INKPLATE2_BLACK`. Borders and divider: `INKPLATE2_BLACK`.
+Labels `ZMIANA` and `TYMCZ`: size 1, `INKPLATE2_BLACK`. Borders and separator: `INKPLATE2_BLACK`.
 
-Left cell (`perm_change_days`):
+Top row (`perm_change_days`):
 
 | Input | Text | Size | Color |
 | --- | --- | --- | --- |
@@ -589,7 +671,7 @@ Left cell (`perm_change_days`):
 | `8..999` | `{n}d` | 2 | black |
 | `> 999` | `999d` | 2 | black |
 
-Right cell:
+Bottom row:
 
 | Input | Text | Size | Color |
 | --- | --- | --- | --- |
@@ -623,7 +705,14 @@ ChangeCellView format_change_cell(bool has_days, int days, const char *until);
 - Else if `!has_days` → `-`.
 - Else format the day rules above. Clamp `days < 0` to the `-` path; the parser should already have rejected negatives, and the formatter stays defensive.
 
-Native tests call this helper directly. `draw_change_table` is Arduino-only and uses the helper for both cells.
+Also add a host-compilable centering helper, used by the Arduino draw path:
+
+```cpp
+int change_col_text_x(int text_width_px);
+// returns 161 + (50 - text_width_px) / 2
+```
+
+Native tests call both helpers directly. `draw_change_column` is Arduino-only and uses them for both rows.
 
 ---
 
@@ -673,7 +762,7 @@ Examples:
 - `73` / `10` / null: `|p=73|t=10|u=-`
 - `0` / null / `6.02`: `|p=0|t=-|u=6.02`
 
-Hash empty screens with the same suffix. `screen_kind_for_success` stays `SCREEN_KIND_EMPTY` when `count == 0`, and the empty screen now draws the table, so the empty-screen hash must change when the countdown changes.
+Hash empty screens with the same suffix. `screen_kind_for_success` stays `SCREEN_KIND_EMPTY` when `count == 0`, and the empty screen now draws the column, so the empty-screen hash must change when the countdown changes.
 
 Do **not** hash `generated_at`, `in_minutes`, or `estimated`. Sleep calculation stays based only on the next non-cancelled `in_minutes`.
 
@@ -683,7 +772,7 @@ Error-screen hash stays unchanged.
 
 ### 7.4 Render hook
 
-`draw_success_screen` and `draw_empty_screen` both call `draw_change_table(display, resp)` after the existing content. `draw_train2` uses `TRAIN2_Y` (`88`) for the time and the badge cursor. `main.cpp` lifecycle, Wi-Fi, and sleep stay as they are.
+`draw_success_screen` and `draw_empty_screen` both call `draw_change_column(display, resp)` after the existing content. `draw_train1` draws the badge at `(TRAIN1_BADGE_X, TRAIN1_BADGE_Y)` when a badge is needed. `draw_train2` uses `TRAIN2_Y` (`80`) for the time and `TRAIN2_BADGE_X` (`68`) for the badge. `main.cpp` lifecycle, Wi-Fi, and sleep stay as they are.
 
 ---
 
@@ -725,6 +814,16 @@ Hash:
 - `until="30.11"` → `do 30.11`, size 1, red.
 - `strlen(text) <= 8` for every case above.
 
+`change_col_text_x`:
+
+- width 36 (`ZMIANA`, `73d`) → `168`
+- width 30 (`TYMCZ`) → `171`
+- width 48 (`dzis`, `343d`, `do 30.11`) → `162`
+- width 42 (`do 6.02`) → `165`
+- width 12 (`-`) → `180`
+- width 24 (`7d`) → `174`
+- for every width above, `x >= 161` and `x + width - 1 <= 210`
+
 Then `pio run -e inkplate2` must build.
 
 ---
@@ -739,10 +838,10 @@ Then `pio run -e inkplate2` must build.
 | `tests/test_api.py` | Only if an assertion needs the new keys. Train behaviour stays. |
 | `firmware/include/config.h` | Constants in §6. |
 | `firmware/src/api_client.h` / `.cpp` | Struct fields, optional parse, hash suffix, larger canonical buffer. |
-| `firmware/src/display_ui.h` / `.cpp` | Formatter, table draw, train #2 `y=88`, empty-screen text move. |
+| `firmware/src/display_ui.h` / `.cpp` | Formatter, centering helper, column draw, train #1 badge under the time, train #2 at `y=80` with the badge at `x=68`, empty-screen two-line text. |
 | `firmware/test/test_parser/test_main.cpp` | Cases in §8. |
 | `docs/api-plan.md` | Document the three fields on the departures contract. Note that departures may SELECT countdown fields and still must not serve snapshots or fail when the watch is stale. |
-| `docs/firmware-plan.md` | Document the table, moved train #2, hash suffix, and native tests. |
+| `docs/firmware-plan.md` | Document the right-edge column, relocated badges, fixed train #2 `y`, hash suffix, and native tests. |
 | `docs/timetable-changes-plan.md` | Replace the “firmware countdown out of scope” line with a pointer to this plan. The watch job and the two timetable endpoints stay unchanged. |
 | `README.md` | One sentence: departures JSON includes the three countdown fields when the watch is fresh. |
 | `AGENTS.md` | Already points at this plan after the planning change. Implementation keeps that pointer. |
@@ -778,14 +877,16 @@ Firmware:
 
 - [ ] `pio test -e native` passes §8.
 - [ ] `pio run -e inkplate2` builds.
-- [ ] On the panel, train #1 layout is unchanged: size-4 time, red `+Xm` or `ODWOLANY`, no clip.
-- [ ] Train #2 sits lower, size-2 time, size-2 `+Xm` / `ODW` still right-aligned, no overlap with the table.
-- [ ] Table shows `ZMIANA` / `TYMCZ`, black borders, values matching the API.
+- [ ] Header title stays left and the clock stays top-right, above the column, with no overlap.
+- [ ] Train #1 time is unchanged: size 4 at `(2, 22)`. Red `+Xm` or `ODWOLANY` sits under that time at `(2, 58)`, size 2, and stays left of the column.
+- [ ] Train #1 on time leaves the badge row blank. Train #2 stays at `y=80`.
+- [ ] Train #2 time is size 2 at `(2, 80)`. Its `+Xm` / `ODW` badge starts at `x=68`. A `+100m` badge ends before the column.
+- [ ] Column is glued to the right edge: `ZMIANA` on top, `TYMCZ` below, black border and separator, values matching the API.
 - [ ] `dzis` on the effective date. `do 6.02` (or the live `valid_to`) while a temporary change is active, size 1, red.
 - [ ] Values `> 7` black; `0..7` red.
 - [ ] Missing / null fields draw `-` / `-`.
-- [ ] Empty train list still shows the table; `Brak pociagow` does not collide with it.
-- [ ] Error screen unchanged, no table.
+- [ ] Empty train list shows `Brak` / `pociagow` in the left area and still draws the column.
+- [ ] Error screen unchanged, no column.
 - [ ] A wake whose trains and countdowns are unchanged skips `display.display()`.
 - [ ] A wake whose countdown text or color changed redraws once.
 - [ ] Sleep interval still follows the next non-cancelled `in_minutes`. No extra wake at midnight.
@@ -812,7 +913,7 @@ Firmware:
 - [ ] Selection matches §4, including day 0, active `valid_to`, latest `valid_to` when several temporary rows overlap, ignored minor/revision rows, and `next_annual_timetable_published` on the persistent cell.
 - [ ] Missing, stale, or unreadable watch data yields three `null`s and HTTP `200`. Departures still performs the same live PLK calls and no timetable PLK calls.
 - [ ] `uv run pytest` passes.
-- [ ] Firmware parses optional fields, hashes them, and draws the §6 layout with ASCII-only text.
+- [ ] Firmware parses optional fields, hashes them, and draws the §6 right-edge column and left-area train layout with ASCII-only text.
 - [ ] `pio test -e native` and `pio run -e inkplate2` succeed.
 - [ ] `docs/api-plan.md` and `docs/firmware-plan.md` match the implemented contract and layout.
 - [ ] Sleep scheduling is unchanged.
