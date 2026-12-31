@@ -33,7 +33,7 @@ Quota: Basic keys share **100 requests/hour** and **1000/day** with the live dep
 
 ### 1.1 Manual method this job must reproduce
 
-1. `/api/v1/schedules` accepts any future date. PLK has already published annual timetable 2026/27 through **2027-12-11**. Dates after that return HTTP 200 with **0 routes**.
+1. `/api/v1/schedules` accepts any future date. PLK has already published annual timetable 2026/27 through **2027-12-11**. Dates after that return HTTP 200 with **0 routes**. Live empty windows may omit the `routes` key entirely (`generatedAt`, `period`, `dictionaries` only); the watch job treats a missing `routes` key as an empty list.
 2. For each date, fingerprint direct trains: train number → planned departure at Staniątki (`HH:MM` + day offset) and planned arrival at Kraków Główny (`HH:MM` + day offset).
 3. Comparing future dates found: 17 Mar 2027 differs from the pre-correction weekday in **30 of 41** trains, same train numbers and same count.
 4. Exact boundary, query `2027-03-08..2027-03-21`, each day vs the same weekday one week earlier: **8–13 Mar identical**; from **Sunday 14 Mar**, 27–30 trains differ (Mon–Fri 30, Sat 27, Sun 27). Friday has 42 trains including one after midnight; weekend has 37.

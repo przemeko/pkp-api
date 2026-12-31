@@ -197,6 +197,16 @@ def mock_schedule_calendar(
         calls.append((params["dateFrom"], params["dateTo"]))
         if fail_from is not None and date_from >= fail_from:
             return httpx.Response(429, json={"title": "Too Many Requests"})
+        # Live PLK omits `routes` on empty post-horizon windows.
+        if date_from > PUBLISHED_UNTIL and not any(
+            calendar(date_from + timedelta(days=offset))
+            for offset in range((date_to - date_from).days + 1)
+        ):
+            return httpx.Response(
+                200,
+                json={"generatedAt": "2026-12-30T00:00:00Z", "dictionaries": None},
+                headers=RATE_LIMIT_HEADERS,
+            )
         routes = []
         cursor = date_from
         while cursor <= date_to:

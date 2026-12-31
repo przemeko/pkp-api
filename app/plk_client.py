@@ -137,9 +137,25 @@ async def fetch_schedules_only(
         timeout=timeout,
     ) as client:
         try:
-            return await fetch_schedules(
-                client, settings, date_from, date_to, user_agent
+            payload = await _get_json(
+                client,
+                settings,
+                "schedules",
+                "/api/v1/schedules",
+                {
+                    "fromStations": str(settings.from_station_id),
+                    "toStations": str(settings.to_station_id),
+                    "dateFrom": date_from,
+                    "dateTo": date_to,
+                    "fullRoute": "false",
+                    "dictionaries": "false",
+                },
+                user_agent,
             )
+            # Live empty windows after the published horizon omit `routes`.
+            if "routes" not in payload:
+                return []
+            return _list_field(payload, "routes")
         except UpstreamError:
             raise
         except Exception as exc:
