@@ -26,7 +26,7 @@ Hard scope:
 - Timezone: `Europe/Warsaw`. “Today” is the Warsaw calendar date.
 - Stack: existing Python 3.12, FastAPI, uvicorn, uv, stdlib `sqlite3` / `json` / `hashlib` / `zoneinfo`, `httpx`. No new runtime dependency.
 - Daily job: `uv run python -m app.timetable_watch` (systemd oneshot + timer on the LXC).
-- HTTP: `GET /api/v1/timetable-changes` and `GET /api/v1/timetable-changes/next`. Both read SQLite only and never call PKP PLK.
+- HTTP: `GET /api/v1/timetable-changes` and `GET /api/v1/timetable-changes/next`. Both only SELECT precomputed SQLite rows and never call PKP PLK.
 - Keep the codebase flat. No ORM, no repository/service/factory layers.
 
 Quota: Basic keys share **100 requests/hour** and **1000/day** with the live departures API. A Phase 1 run costs about **12–14** `GET /api/v1/schedules` calls. Do not call `/api/v1/operations` or `/api/v1/data-version`.
@@ -56,7 +56,12 @@ Detection is data-driven. Official dates are a cross-check label, not the detect
 | --- | --- |
 | SQLite file | Same `PLK_LOG_DB_PATH` (`/var/lib/pkp-api/plk_logs.db`). New tables in that file. Do not rename the file or env var. |
 | Horizon | Whole published timetable, not a 93-day window. |
-| Snapshots | Latest + previous fingerprint per `service_date`. |
+| Snapshots | Latest + previous fingerprint per `service_date`. Job-only. Endpoints never read this table. |
+| Precompute | **All** scanning, fingerprinting, diffing, grouping, persistent/temporary classification, `valid_to`, and official-calendar matching happen **only** in the daily job. The job writes final, ready-to-serve rows to `timetable_changes` plus meta (`last_success_at`, `official_status_json`). |
+| HTTP endpoints | `SELECT` from `timetable_changes` and `timetable_watch_meta`, then serialize. No fingerprinting, no diffing, no PLK calls, no `timetable_snapshots` reads, no reading `plk_corrections.json` at request time. |
+| Request-time math | Only trivial values: `days_until = effective_date - today`, and epoch → Warsaw ISO for timestamps. Counts, `kind`, `valid_to`, trains, official flags, and `official_dates` are stored precomputed. |
+| Default list / `/next` | Return significant **persistent and temporary** changes (`include_temporary` default `true`). Hide minor rows unless `include_minor=true`. |
+| `/next` | Nearest change with `effective_date >= today` under the same filters. Never return a change that already started. |
 | Stale endpoints | `503` `{"error": "timetable_watch_stale"}`. |
 | `/api/v1/departures` | Unchanged. No snapshot reads. No `stale` field. |
 | HA push | Phase 2 only. |
@@ -74,9 +79,9 @@ Detection is data-driven. Official dates are a cross-check label, not the detect
 | `app/plk_logs.py` | Unchanged. Job calls are logged through the client. |
 | `app/holidays.py` | Polish public-holiday predicate (fixed dates + Easter computus). |
 | `app/data/plk_corrections.json` | Versioned official correction calendar (§7). |
-| `app/timetable.py` | Fingerprints, diff, boundary detection, official-date labels, SQLite reads/writes, endpoint payloads. |
+| `app/timetable.py` | Job-side fingerprints, diff, boundary detection, official-date labels, SQLite writes of ready-to-serve rows. Endpoint helpers may only SELECT those rows and serialize. |
 | `app/timetable_watch.py` | CLI: quota gate, horizon scan, detect, persist, exit code. |
-| `app/main.py` | Register both timetable-changes routes. No PLK calls in those handlers. |
+| `app/main.py` | Register both timetable-changes routes. SELECT + serialize only. No PLK, no snapshots, no diff. |
 | `tests/test_timetable_watch.py` | Job integration tests with stubbed PLK. |
 | `tests/test_timetable_changes_api.py` | Endpoint integration tests. |
 | `deploy/pkp-api-timetable-watch.service` | systemd oneshot. |
@@ -167,6 +172,9 @@ BEGIN IMMEDIATE
   classify persistent vs temporary; set valid_to
   label official correction matches / no_change_on_official_date
   detect next_annual_timetable_published
+  write ready-to-serve timetable_changes rows (kind, counts, valid_to,
+    details_json trains, official flags, first_seen_*)
+  write official_status_json on meta
   prune snapshots older than today - 21 days
   set last_success_at
 COMMIT
@@ -177,7 +185,7 @@ One SQLite connection, `PRAGMA busy_timeout=5000`. `CREATE TABLE IF NOT EXISTS`.
 
 `last_success_at` updates only after a successful fetch+commit. Quota skip does not update it.
 
-The API may insert `plk_logs` concurrently. The job is the only writer of the new tables. Endpoints are read-only.
+The API may insert `plk_logs` concurrently. The job is the only writer of the new tables. Endpoints are read-only and must not open `timetable_snapshots`.
 
 ---
 
@@ -351,6 +359,8 @@ The `33282` clocks above are a **shape example** for “17 min earlier”. Tests
 
 Sort each array by `train_number`. Signature = SHA-256 of canonical `{changed, added, removed, minor}`.
 
+The job also stores in `details_json` a ready-to-serve `trains` array (HTTP shape from §10.2). The endpoint copies that array; it does not rebuild trains from fingerprints.
+
 ### 6.5 Significance
 
 Significant when `added > 0 OR removed > 0 OR changed >= TIMETABLE_SIGNIFICANT_CHANGED` (default 3). The March correction is significant. A 1-train time edit is minor. `next_annual_timetable_published` is always significant.
@@ -435,7 +445,7 @@ For each detected persistent or temporary change:
 - `matches_official_correction = true` and `official_correction_date = effective_date` when `effective_date` is in `correction_dates`
 - otherwise `matches_official_correction = false` and `official_correction_date = null`
 
-If an official date `C` is `>= today`, `C <= last_nonempty_date`, and **no** persistent or temporary row has `effective_date = C`, that is normal (this route may be unaffected). Record it in meta/JSON as `no_change_on_official_date`. No alert. Expose it on the list endpoint (§10).
+If an official date `C` is `>= today`, `C <= last_nonempty_date`, and **no** persistent or temporary row has `effective_date = C`, that is normal (this route may be unaffected). The **job** writes `no_change_on_official_date` into `timetable_watch_meta.official_status_json`. No alert. The list endpoint only SELECTs that JSON and returns it as `official_dates`.
 
 ---
 
@@ -551,7 +561,7 @@ Until then, empty dates after `published_until` are silent.
 
 ## 9. SQLite schema
 
-File: `PLK_LOG_DB_PATH`. Keep `plk_logs`. Create new tables from the job and from the endpoint reader so a fresh API process returns 503 stale instead of 500.
+File: `PLK_LOG_DB_PATH`. Keep `plk_logs`. The job creates the new tables. The endpoint reader may `CREATE TABLE IF NOT EXISTS` only so a missing table becomes 503 stale instead of 500; it still must not read `timetable_snapshots`.
 
 ### 9.1 `timetable_snapshots`
 
@@ -595,7 +605,9 @@ CREATE TABLE IF NOT EXISTS timetable_changes (
 );
 ```
 
-`kind` is `persistent` | `temporary` | `revision` | `next_annual_timetable_published`.
+`kind` is `persistent` | `temporary` | `revision` | `next_annual_timetable_published`. Every API change object includes this field.
+
+`details_json` holds the precomputed `trains` list the HTTP API returns. Counts and official flags live in columns so the endpoint does not recompute them.
 
 `INSERT OR IGNORE` on the UNIQUE key. On ignore, do not change `first_seen_at`. After insert, recompute `valid_to` for persistent rows as in §8.2 (updating `valid_to` on an existing row is allowed).
 
@@ -623,12 +635,34 @@ CREATE TABLE IF NOT EXISTS timetable_watch_meta (
 - answer `/api/v1/departures` from snapshots
 - fail the live API when `plk_logs` writes fail (unchanged)
 - treat a failed **job** snapshot commit as success (exit `1`)
+- let HTTP handlers read `timetable_snapshots` or recompute diffs
 
 ---
 
 ## 10. HTTP API (Phase 1)
 
-JSON, snake_case, no `{ "data": ... }` wrapper. Handlers read SQLite only. No `PLK_API_KEY` required.
+JSON, snake_case, no `{ "data": ... }` wrapper. No `PLK_API_KEY` required.
+
+### 10.0 Precompute rule (handlers)
+
+The daily job is the only place that scans PLK, fingerprints dates, diffs, groups, classifies persistent vs temporary, computes `valid_to`, and matches the official calendar. It writes final rows to `timetable_changes` and meta (`last_success_at`, `official_status_json`).
+
+Each HTTP handler may only:
+
+1. Read `timetable_watch_meta` (staleness + `last_checked_at` + `official_dates`).
+2. `SELECT` matching `timetable_changes` rows.
+3. Serialize those columns / `details_json` to JSON.
+4. Compute `days_until = (effective_date - today).days` and format stored epochs as Warsaw ISO-8601.
+
+Handlers must **not**:
+
+- call PKP PLK
+- read `timetable_snapshots`
+- rebuild fingerprints or diffs
+- read `app/data/plk_corrections.json`
+- recompute counts, `kind`, `valid_to`, train lists, or official-match flags
+
+If a response field is not a trivial derivation of `today` or a timestamp format, it must already be stored on the row or in meta.
 
 Stale rule for **both** endpoints: `503` `{"error": "timetable_watch_stale"}` when the DB/meta/`last_success_at` is missing, or `now - last_success_at > TIMETABLE_STALE_AFTER_HOURS * 3600`, or SQLite read fails. Same justification as before: v1 already uses 503 + `error` for unusable payloads; clients can fail closed; old countdowns must not look live.
 
@@ -638,35 +672,35 @@ Clock: `Europe/Warsaw`. Tests freeze now.
 
 ### 10.1 Query flags (both endpoints)
 
+Simpler than a `kind=` filter: keep boolean flags.
+
 | Name | Default | Meaning |
 | --- | --- | --- |
-| `include_minor` | `false` | Include `significant=0` rows. |
-| `include_temporary` | `false` | Include `kind=temporary`. |
+| `include_temporary` | `true` | Include `kind=temporary`. Set `false` to hide them. |
+| `include_minor` | `false` | Include `significant=0` rows (category/platform-only or 1–2 train time edits). |
 | `include_revisions` | `false` | List endpoint only. Include `kind=revision`. Ignored by `/next`. |
 
 Invalid bool → `422`.
 
-Default filter:
+Default filter (list and `/next`):
 
 ```
-kind IN ('persistent', 'next_annual_timetable_published')
+kind IN ('persistent', 'temporary', 'next_annual_timetable_published')
 AND significant = 1
-AND (valid_to IS NULL OR valid_to >= today)
-AND (effective_date >= today OR (effective_date <= today AND (valid_to IS NULL OR valid_to >= today)))
+AND effective_date >= today
 ```
 
-A persistent change that has already started but is still in force (`effective_date <= today` and still valid) stays visible until `valid_to`. `/next` uses the same filter, then picks the smallest `effective_date` that is `>= today` if any future change exists; if none is still in the future, `/next` may return the currently active persistent change. Simplest `/next` rule that matches “nearest upcoming”:
+When `include_temporary=false`, drop `temporary` from the `kind` list.
+When `include_minor=true`, drop the `significant = 1` clause.
+When `include_revisions=true` on the list endpoint, also allow `kind=revision` with `effective_date >= today`.
 
-```
-prefer rows with effective_date >= today, order by effective_date, id
-if none, and a currently valid persistent row has effective_date < today, /next may return that row
-```
-
-Phase 1 `/next` implementation: return the first default-filter row with `effective_date >= today`. If none, return the null body. Currently-active past starts are visible on the **list** endpoint.
+`/next` returns the matching row with the smallest `effective_date`, then smallest `id`. It never returns a change whose `effective_date` is before today.
 
 ### 10.2 Change object
 
-Used as each list item and as the `/next` body (plus `last_checked_at` on `/next`).
+Used as each list item and as the `/next` body (plus `last_checked_at` on `/next`). **`kind` is always present.**
+
+Persistent example (14 Mar 2027 correction):
 
 ```json
 {
@@ -703,7 +737,39 @@ Used as each list item and as the `/next` body (plus `last_checked_at` on `/next
 }
 ```
 
-`days_until = (effective_date - today).days` (may be negative on the list for a change that already started). `trains` is `changed`, then `added` (`before: null`), then `removed` (`after: null`). Include `dep_day` / `arr_day` on before/after only when not 0. If `include_minor=true`, append minor items. `next_annual_timetable_published` uses `trains: []`.
+Temporary example (`30684`, +2 min arrival, 10–16 Jan 2027). Arrival clocks are a shape example; a live run stores whatever PLK returns:
+
+```json
+{
+  "effective_date": "2027-01-10",
+  "valid_to": "2027-01-16",
+  "days_until": 11,
+  "kind": "temporary",
+  "changed": 1,
+  "added": 0,
+  "removed": 0,
+  "minor": 0,
+  "significant": false,
+  "matches_official_correction": false,
+  "official_correction_date": null,
+  "first_seen_at": "2026-12-30T07:30:12+01:00",
+  "days_ahead_when_first_seen": 11,
+  "compared_with_date": "2027-01-03",
+  "trains": [
+    {
+      "train_number": "30684",
+      "before": {"departure": "18:12", "arrival": "18:40"},
+      "after": {"departure": "18:12", "arrival": "18:42"},
+      "dep_delta_min": 0,
+      "arr_delta_min": 2
+    }
+  ]
+}
+```
+
+A 1-train temporary edit is `significant: false` under the default `N=3` rule, so the default endpoints hide it unless `include_minor=true`. The default list still returns **significant** temporary changes (`include_temporary` defaults to true). Tests that need the 30684 row on the default list should either set `TIMETABLE_SIGNIFICANT_CHANGED=1` or call `include_minor=true`.
+
+`trains` is copied from precomputed `details_json`. `next_annual_timetable_published` uses `trains: []` and still includes `kind`.
 
 ### 10.3 `GET /api/v1/timetable-changes`
 
@@ -714,7 +780,58 @@ Used as each list item and as the `/next` body (plus `last_checked_at` on `/next
   "from": "Staniątki",
   "to": "Kraków Główny",
   "last_checked_at": "2026-12-30T07:30:12+01:00",
-  "changes": [ { "...change object..." } ],
+  "changes": [
+    {
+      "effective_date": "2027-01-10",
+      "valid_to": "2027-01-16",
+      "days_until": 11,
+      "kind": "temporary",
+      "changed": 1,
+      "added": 0,
+      "removed": 0,
+      "minor": 0,
+      "significant": false,
+      "matches_official_correction": false,
+      "official_correction_date": null,
+      "first_seen_at": "2026-12-30T07:30:12+01:00",
+      "days_ahead_when_first_seen": 11,
+      "compared_with_date": "2027-01-03",
+      "trains": [
+        {
+          "train_number": "30684",
+          "before": {"departure": "18:12", "arrival": "18:40"},
+          "after": {"departure": "18:12", "arrival": "18:42"},
+          "dep_delta_min": 0,
+          "arr_delta_min": 2
+        }
+      ]
+    },
+    {
+      "effective_date": "2027-03-14",
+      "valid_to": null,
+      "days_until": 74,
+      "kind": "persistent",
+      "changed": 30,
+      "added": 0,
+      "removed": 0,
+      "minor": 0,
+      "significant": true,
+      "matches_official_correction": true,
+      "official_correction_date": "2027-03-14",
+      "first_seen_at": "2026-12-30T07:30:12+01:00",
+      "days_ahead_when_first_seen": 74,
+      "compared_with_date": "2027-03-08",
+      "trains": [
+        {
+          "train_number": "33488",
+          "before": {"departure": "22:36", "arrival": "23:04"},
+          "after": {"departure": "23:06", "arrival": "23:34"},
+          "dep_delta_min": 30,
+          "arr_delta_min": 30
+        }
+      ]
+    }
+  ],
   "official_dates": [
     {"date": "2027-03-14", "status": "change_detected"},
     {"date": "2027-06-13", "status": "no_change_on_official_date"}
@@ -722,13 +839,17 @@ Used as each list item and as the `/next` body (plus `last_checked_at` on `/next
 }
 ```
 
+The January object appears on the default list only when it is significant, or when `include_minor=true`. It is shown here so the temporary shape is documented.
+
 `changes` sorted by `effective_date` ascending, then `id`. Empty list is still `200` with `"changes": []`.
 
-`official_dates` lists every `correction_dates` entry from the JSON file. Status comes from the latest successful run.
+`official_dates` is the precomputed `official_status_json` from meta. The handler does not load the corrections file.
 
 ### 10.4 `GET /api/v1/timetable-changes/next`
 
-When a nearest change exists, `200` body = change object plus `"last_checked_at"`.
+Return only the nearest change with `effective_date >= today`, using the same filters as §10.1 (default: significant persistent + temporary + next-annual).
+
+When a nearest change exists, `200` body = change object plus `"last_checked_at"`. On 2026-12-30 the nearest default significant change is the January temporary row if it is significant; otherwise the 14 Mar persistent row. `/next` uses the same significance rules as the list.
 
 When none:
 
@@ -841,12 +962,15 @@ The stub must answer every 31-day range the scanner requests, including lookback
 
 ### 13.2 Endpoints
 
-1. After the March fixture job: `GET /api/v1/timetable-changes` lists the 14 Mar persistent change; `/next` returns that change with `changed=30`, `days_until=74`, trains including `33488` and `33282` shape, Warsaw `last_checked_at`. No PLK call.
-2. No changes: list `changes: []`; `/next` `effective_date: null`.
-3. Never ran / stale > 48 h: both endpoints `503` `{"error":"timetable_watch_stale"}`.
-4. Default hides temporary and minor; `include_temporary=true` / `include_minor=true` reveal them.
-5. `include_minor=maybe` → `422`.
-6. Existing `/api/v1/departures` tests still pass and still hit live PLK stubs.
+1. After the March fixture job: `GET /api/v1/timetable-changes` lists the 14 Mar persistent change with `kind=persistent` and `valid_to=null`; `/next` returns that change with `changed=30`, `days_until=74`, trains including `33488` and `33282` shape, Warsaw `last_checked_at`. Every change object includes `kind`. No PLK call.
+2. After a fixture that also stores the 30684 temporary row: with `include_minor=true` (or `TIMETABLE_SIGNIFICANT_CHANGED=1`) the list contains both the temporary `2027-01-10`..`2027-01-16` object (`kind=temporary`, `arr_delta_min=2`) and the March persistent object. Default `include_temporary` is true, so a **significant** temporary row appears without an extra flag. `include_temporary=false` hides temporary rows.
+3. `/next` returns only the nearest row with `effective_date >= today`. Seed a persistent row with `effective_date` yesterday and another with a future date: `/next` returns the future row, not the already-started one. If every remaining row has `effective_date < today`, `/next` is `200` with `effective_date: null`.
+4. No changes: list `changes: []`; `/next` `effective_date: null`.
+5. Never ran / stale > 48 h: both endpoints `503` `{"error":"timetable_watch_stale"}`.
+6. Default hides minor (`include_minor=false`); `include_minor=true` reveals them.
+7. `include_minor=maybe` → `422`.
+8. **Precompute / snapshots unused:** insert ready-to-serve `timetable_changes` + `timetable_watch_meta` rows only. Leave `timetable_snapshots` empty or drop that table. Both endpoints return the stored March/temporary payloads, compute only `days_until` / timestamp format, and make **zero** PLK calls.
+9. Existing `/api/v1/departures` tests still pass and still hit live PLK stubs.
 
 ---
 
@@ -871,7 +995,7 @@ Do not implement §12 in the Phase 1 change.
 - [ ] sqlite shows snapshots through the last published date, `last_success_at` set, `user_agent=timetable-watch`
 - [ ] If 14 Mar 2027 is still in the future, one persistent row exists with that date, `changed_count` near 30 on the representative weekday, `matches_official_correction=1`, and `days_ahead_when_first_seen` equals days from the run date to 14 Mar
 - [ ] Second run preserves `first_seen_at`
-- [ ] curl both endpoints
+- [ ] curl both endpoints; confirm payloads come from SQLite with the API process making no PLK call for those URLs
 - [ ] `/api/v1/departures?limit=1` still returns live data
 - [ ] LXC timer listed; secrets absent from git
 
@@ -901,5 +1025,6 @@ uv run python -m app.timetable_watch
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
 curl -sS http://127.0.0.1:8000/api/v1/timetable-changes
 curl -sS http://127.0.0.1:8000/api/v1/timetable-changes/next
-curl -sS "http://127.0.0.1:8000/api/v1/timetable-changes?include_temporary=true&include_minor=true"
+curl -sS "http://127.0.0.1:8000/api/v1/timetable-changes?include_temporary=false"
+curl -sS "http://127.0.0.1:8000/api/v1/timetable-changes?include_minor=true"
 ```

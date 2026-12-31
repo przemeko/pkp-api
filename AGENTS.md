@@ -13,7 +13,7 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
 ## Tech Stack
 - **API**: Python 3.12 with **FastAPI** + **uvicorn**.
 - **Python tooling**: **uv** for project, dependency, and environment management. Use `pyproject.toml` + `uv.lock`. Install with `uv sync`. Run tools with `uv run` (`uv run pytest`, `uv run uvicorn ...`). Use `uv` inside the `Dockerfile` as well.
-- **Storage / caching**: **no caching of departures data**. Every `/api/v1/departures` request fetches live data directly from PKP PLK. SQLite stores the upstream PLK call log (`plk_logs`) and, for monitoring only, timetable snapshots used by the daily watch job and `GET /api/v1/timetable-changes` / `GET /api/v1/timetable-changes/next`; do not cache schedules, operations, or API responses, and do not serve snapshots as departures.
+- **Storage / caching**: **no caching of departures data**. Every `/api/v1/departures` request fetches live data directly from PKP PLK. SQLite stores the upstream PLK call log (`plk_logs`) and, for monitoring only, timetable snapshots used by the daily watch job. `GET /api/v1/timetable-changes` and `GET /api/v1/timetable-changes/next` only SELECT precomputed `timetable_changes` rows and meta; do not cache schedules, operations, or API responses, and do not serve snapshots as departures.
 - **Local runtime**: Maintain a working `Dockerfile` and `docker-compose.yml` so the service can be built and started locally out of the box. Keep Docker files in sync with any dependency or configuration changes.
 
 ## Code Style & Simplicity
