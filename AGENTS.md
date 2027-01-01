@@ -10,6 +10,7 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
 - Timetable-change monitoring spec: follow `docs/timetable-changes-plan.md` (Phase 1 first: full published-horizon scan, both `/api/v1/timetable-changes` endpoints; Phase 2 HA push is optional).
 - Firmware spec: follow `docs/firmware-plan.md` for the Inkplate 2 PlatformIO client.
 - Inkplate timetable-change countdown table: follow `docs/inkplate-change-table-plan.md` (additive departures fields + right-edge two-row panel column).
+- Device error diagnostics: follow `docs/device-error-diagnostics-plan.md` (request-log `duration_ms`, optional Inkplate last-error headers, API departures deadline).
 
 ## Tech Stack
 - **API**: Python 3.12 with **FastAPI** + **uvicorn**.
@@ -52,6 +53,7 @@ Lightweight Python HTTP API that fetches upcoming direct train departures from t
 ├── docs/timetable-changes-plan.md
 ├── docs/firmware-plan.md
 ├── docs/inkplate-change-table-plan.md
+├── docs/device-error-diagnostics-plan.md
 ├── pyproject.toml
 ├── uv.lock
 ├── .python-version
