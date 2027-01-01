@@ -84,6 +84,7 @@ Read configuration once at process start from the environment. Support a local `
 | `PLK_API_KEY` | yes, for `/api/v1/departures` | none | Sent upstream as `X-API-Key`. Never log, print, or commit. |
 | `PLK_API_BASE_URL` | no | `https://pdp-api.plk-sa.pl` | Strip a trailing slash if present. |
 | `PLK_TIMEOUT_SECONDS` | no | `8.0` | `httpx` timeout for each upstream call (connect + read). |
+| `DEPARTURES_DEADLINE_SECONDS` | no | `8.0` | Wall-clock cap around `fetch_upstream` for `/api/v1/departures`. Overrun returns `503` `{"error":"upstream_unavailable"}`. |
 | `FROM_STATION_ID` | no | `79632` | Staniątki. Integer. |
 | `TO_STATION_ID` | no | `80416` | Kraków Główny. Integer. |
 | `FROM_STATION_NAME` | no | `Staniątki` | Copied into response field `from`. |
@@ -96,6 +97,7 @@ Read configuration once at process start from the environment. Support a local `
 PLK_API_KEY=replace-me
 PLK_API_BASE_URL=https://pdp-api.plk-sa.pl
 PLK_TIMEOUT_SECONDS=8.0
+DEPARTURES_DEADLINE_SECONDS=8.0
 FROM_STATION_ID=79632
 TO_STATION_ID=80416
 FROM_STATION_NAME=Staniątki
@@ -226,7 +228,7 @@ Empty upcoming list is still `200`:
 | --- | --- | --- |
 | `limit` missing is OK (default 3). `limit` present but invalid | `422` | FastAPI default validation body |
 | `PLK_API_KEY` missing or blank | `503` | `{"error": "missing_api_key"}` |
-| Upstream timeout, connection error, DNS failure, non-2xx (including 401/403/429/5xx), or invalid JSON from PKP PLK | `503` | `{"error": "upstream_unavailable"}` |
+| Upstream timeout, connection error, DNS failure, non-2xx (including 401/403/429/5xx), invalid JSON from PKP PLK, or `DEPARTURES_DEADLINE_SECONDS` overrun | `503` | `{"error": "upstream_unavailable"}` |
 
 Do not leak upstream response bodies, stack traces, or the API key in error payloads.
 
@@ -672,3 +674,26 @@ Table `plk_logs`:
 | `user_agent` | TEXT | Incoming client `User-Agent`, with `\r`/`\n` replaced by spaces. NULL if absent or blank. |
 
 Index: `requested_at`.
+
+## 11. Request log and optional device headers
+
+Every HTTP request writes one INFO line:
+
+```
+METHOD path status ip=... user_agent=... duration_ms=...
+```
+
+`duration_ms` is integer milliseconds from `time.perf_counter()` around the request. `/health` and timetable-changes lines include it too.
+
+Optional Inkplate headers on any request, including `GET /api/v1/departures`:
+
+- `X-Device-Wake`: `rssi=<int>;wifi_ms=<int>;boot=<int>`
+- `X-Device-Last-Error`: `k=<wifi|http|json|api>;c=<int>;s=<int>;rssi=<int>;wifi_ms=<int>;n=<int>`
+
+Accepted headers are re-serialized in that canonical key order and appended as `device_wake=` / `device_last_error=`. A present but invalid header logs `rejected` and never echoes the raw value. Missing headers omit the field. Rejected headers do not change status or body.
+
+Sanitization: replace CR/LF with space and reject if the original contained CR or LF; strip; reject empty; cap `X-Device-Wake` at 64 bytes and `X-Device-Last-Error` at 96 bytes; allow only `A–Z a–z 0–9 = ; . _ + -`; parse `key=value` pairs; ignore unknown keys; last duplicate key wins.
+
+If `duration_ms > 10000`, also emit one WARNING `slow_request duration_ms=... method=... path=... status=...`.
+
+Firmware last-error details, RTC state, and the error screen live in [`docs/device-error-diagnostics-plan.md`](device-error-diagnostics-plan.md).

@@ -6,6 +6,8 @@ It extends the live request log in `app/main.py`, the departures upstream path i
 
 This planning change is docs only. Application code, firmware, tests, `.env.example`, `docs/api-plan.md`, `docs/firmware-plan.md`, `docs/deploy-lxc.md`, and `README.md` are updated in the later implementation change.
 
+Owner addition after merge: the error screen shows the raw HTTPClient code together with its symbolic name (`-11 READ_TIMEOUT`). `X-Device-Last-Error` keeps the numeric `c=` code only. Details are in §8.
+
 ---
 
 ## 1. Goal & scope
@@ -86,7 +88,7 @@ A departures handler that runs longer than about 10 s makes the device give up w
 | Timeout budget | **Cap API wall clock.** Do **not** raise the device read timeout to cover the current 80 s ceiling. Battery: a failed or slow wake must not keep Wi-Fi up for tens of seconds. |
 | Deadline status | Keep `503` `{"error":"upstream_unavailable"}`. Firmware already maps every non-2xx to `BLAD API <status>`. A new `504` body is unnecessary. |
 | Slow-request WARNING | **Yes.** One WARNING when `duration_ms` exceeds the device read timeout. Cheap, no new layer, catches a future budget regression. |
-| Raw HTTPClient code | Keep the negative code. Put it on the error screen second line, in the content hash, and in the last-error header. |
+| Raw HTTPClient code | Keep the negative code. Put `<code> <NAME>` on the error screen, the code in the content hash, and the numeric code in the last-error header. |
 | Clear last-error | After a **usable** departures response: HTTP 2xx **and** JSON parse success. A 2xx body that fails parse is still a failure the next wake must report. |
 | Header secrets | Integers and short ASCII tokens only. No SSID, password, URL, or API key. |
 | Rollout | API first (headers optional, `duration_ms` always). Firmware second. |
@@ -264,6 +266,27 @@ Max formatted length stays under 96 bytes.
 
 Do not add `boot` to the last-error header. Current `boot` is already on `X-Device-Wake`. Do not add uptime: `millis()` after deep sleep starts near zero every wake, so it does not identify the failed cycle.
 
+Do **not** add the HTTPClient symbolic name to `X-Device-Last-Error`. The longest canonical value with max accepted integers is `k=http;c=-99;s=599;rssi=-120;wifi_ms=60000;n=65535` (51 bytes). Adding `;name=SEND_PAYLOAD_FAILED` would still fit the 96-byte cap, but the parser ignores unknown keys, the numeric `c=` value already identifies the failure, and the panel is where the owner reads the name. Keep the header numeric.
+
+### 7.2.1 HTTPClient names
+
+`httpc_error_name(int code)` is a pure host-compilable function. Names match ESP32 Arduino `HTTPClient.h` (`HTTPC_ERROR_*`) with the prefix stripped for the 212 px panel:
+
+| Code | Screen name |
+| --- | --- |
+| `-1` | `CONNECTION_REFUSED` |
+| `-2` | `SEND_HEADER_FAILED` |
+| `-3` | `SEND_PAYLOAD_FAILED` |
+| `-4` | `NOT_CONNECTED` |
+| `-5` | `CONNECTION_LOST` |
+| `-6` | `NO_STREAM` |
+| `-7` | `NO_HTTP_SERVER` |
+| `-8` | `TOO_LESS_RAM` |
+| `-9` | `ENCODING` |
+| `-10` | `STREAM_WRITE` |
+| `-11` | `READ_TIMEOUT` |
+| any other | `UNKNOWN` |
+
 ### 7.3 RTC state
 
 Keep the existing hash fields. Add:
@@ -345,21 +368,31 @@ HTTPClient negative codes used by this firmware (ESP32 Arduino `HTTPClient.h`):
 | `-10` | `HTTPC_ERROR_STREAM_WRITE` |
 | `-11` | `HTTPC_ERROR_READ_TIMEOUT` |
 
+The panel and `httpc_error_name` use the suffix only (`READ_TIMEOUT`), not the `HTTPC_ERROR_` prefix. See §7.2.1.
+
 On `http.begin` failure or `GET()` `<= 0`:
 
 - `error_kind = ERROR_KIND_HTTP`
 - `http_status` stays the HTTP status when `GET()` returned `> 0`; otherwise store the **raw negative code** (or `0` if `begin` failed without a GET code)
 - `log_reason` becomes `HTTP -11` (or `HTTP 0` for begin failure)
 - line 1 stays `BLAD POLACZENIA`
-- line 2 becomes `HTTP -11 retry 5 min`
+- the detail string is `<code> <NAME>`, for example `-11 READ_TIMEOUT` or `0 UNKNOWN`
 
 Body-read timeout after a positive status keeps `http_status` as that status (today: `200`) and uses line 2 `HTTP timeout retry 5 min`. That path already kept the status; do not replace it with `-11`.
 
-Wi-Fi timeout line 2 stays `WiFi timeout retry 5 min`. API / JSON lines stay as today.
+Wi-Fi timeout uses detail `WIFI_TIMEOUT`. API / JSON lines stay as today (`BLAD API <status>` and the existing reason + `retry 5 min`).
+
+Panel width is 212 px. Default font at size 1 is 6 px per character, so one line holds at most **35** characters. Cursor x is 2.
+
+Connection-error layout (ASCII only):
+
+- Line 1 at `(2, 28)`, size 2, red: `BLAD POLACZENIA`
+- If `strlen("<detail> retry 5 min") <= 35`: line 2 at `(2, 52)`, size 1, black: `<detail> retry 5 min`. Examples: `-11 READ_TIMEOUT retry 5 min` (28 chars), `-1 CONNECTION_REFUSED retry 5 min` (33 chars), `WIFI_TIMEOUT retry 5 min` (24 chars).
+- If the combined line would exceed 35 chars: line 2 at `(2, 52)` is `<detail>` alone, and line 3 at `(2, 68)` is `retry 5 min`.
 
 `FetchResult.http_status` is already `int`, so a negative code fits. `content_hash_error` already hashes `http_status`. After this change, `-1` and `-11` hash differently, so the panel redraws when the failure code changes. Repeated identical `-11` still skips `display.display()`.
 
-`screen_line2` is 48 bytes. `HTTP -11 retry 5 min` is 20 characters. Size-1 default font is 6 px per character, so 20 × 6 = 120 px, inside 212 px. `BLAD POLACZENIA` at size 2 is 16 × 12 = 192 px and still fits. ASCII only.
+`BLAD POLACZENIA` at size 2 is 16 × 12 = 192 px and still fits.
 
 Success-screen hash is unchanged. Error hash changes only because `http_status` now carries the raw code instead of `0`.
 
@@ -426,6 +459,8 @@ Hash / screen:
 - `content_hash_error(ERROR_KIND_HTTP, -11)` differs from `content_hash_error(ERROR_KIND_HTTP, 0)`
 - Repeated identical `-11` still skips refresh under the existing `should_refresh_panel` rules
 - Existing `503` vs `502` error-hash test stays
+- `httpc_error_name` maps `-1..-11` to the §7.2.1 names and any other code to `UNKNOWN`
+- `-11 READ_TIMEOUT`, `-1 CONNECTION_REFUSED`, and `WIFI_TIMEOUT` keep `retry 5 min` on the same line; a detail that would exceed 35 chars splits `retry 5 min` onto line 3
 
 Then `pio run -e inkplate2` must build.
 
@@ -445,6 +480,9 @@ Then `pio run -e inkplate2` must build.
 | `firmware/src/api_client.h` / `.cpp` | Formatters, last-error struct helpers, keep raw HTTPClient code, set the two headers, line-2 `HTTP <code>`. |
 | `firmware/src/main.cpp` | RTC last-error fields, wake counter, measure `wifi_ms`, store/clear last error, pass telemetry into fetch. |
 | `firmware/test/test_parser/test_main.cpp` | Cases in §9.2. |
+| `firmware/src/display_ui.cpp` | Optional third error line at `(2, 68)` when the combined detail does not fit. |
+| `firmware/tools/render_preview.py` | Host-side previews of the connection-error screen. |
+| `docs/img/inkplate-error-*.png` | Previews for `-11 READ_TIMEOUT`, `-1 CONNECTION_REFUSED`, and `WIFI_TIMEOUT`. |
 | `docs/api-plan.md` | Document `duration_ms`, optional device headers, sanitization, deadline, WARNING. |
 | `docs/firmware-plan.md` | Document RTC last-error, headers, raw HTTPClient code on line 2, hash impact, native tests. |
 | `docs/deploy-lxc.md` | Add `DEPARTURES_DEADLINE_SECONDS=8.0` to the env template. Document `journalctl` greps in §11. |
@@ -524,7 +562,7 @@ USB serial is optional. The point of this change is that battery operation still
    `journalctl -u pkp-api -n 20 --no-pager | grep Inkplate2`  
    Expect `device_wake=rssi=...;wifi_ms=...;boot=...` and **no** `device_last_error=` if the previous wakes were healthy.
 3. Force a failure the API cannot see by itself. Pick one:
-   - Point `API_BASE_URL` at the same host and a dead port (example `:8001`), rebuild/flash, wait for one error wake (`BLAD POLACZENIA`, line 2 like `HTTP -1 retry 5 min` if the port refuses). Restore the real `API_BASE_URL`, flash again, wait for the recovery wake.
+   - Point `API_BASE_URL` at the same host and a dead port (example `:8001`), rebuild/flash, wait for one error wake (`BLAD POLACZENIA`, line 2 like `-1 CONNECTION_REFUSED retry 5 min` if the port refuses). Restore the real `API_BASE_URL`, flash again, wait for the recovery wake.
    - Or stop the API (`systemctl stop pkp-api`), wait for one error wake, start the API (`systemctl start pkp-api`), wait for the recovery wake. Stopping the service also tests connection refused.
 4. On the recovery wake, grep:
    `journalctl -u pkp-api -n 50 --no-pager | grep device_last_error`
@@ -533,7 +571,7 @@ USB serial is optional. The point of this change is that battery operation still
 6. Optional Wi-Fi check: temporarily set a wrong SSID in local `secrets.h`, flash, wait for `WiFi timeout` on the panel (serial optional). Restore the real SSID, flash, recovery wake should log `k=wifi;c=0;s=0;rssi=0;wifi_ms=15000;n=...`.
 7. Restore production `secrets.h` and confirm a normal `200` with `device_wake=` only.
 
-The panel error screen after step 3 should show the raw code on line 2 when the failure was an HTTPClient error. A repeated identical code should not flicker the panel.
+The panel error screen after step 3 should show the raw code and symbolic name on line 2 when the failure was an HTTPClient error. A repeated identical code should not flicker the panel.
 
 ---
 
@@ -559,7 +597,7 @@ The panel error screen after step 3 should show the raw code on line 2 when the 
 - [ ] `fetch_upstream` is capped by `DEPARTURES_DEADLINE_SECONDS` (default 8.0). Overrun returns `503` `{"error":"upstream_unavailable"}` before the device 10 s read timeout.
 - [ ] `duration_ms > 10000` emits one WARNING `slow_request`.
 - [ ] Firmware stores the last failure in RTC, sends it on the next departures GET, and clears it after a usable 2xx parse.
-- [ ] Negative HTTPClient codes are kept, shown on error line 2 when they fit, and included in the error content hash.
+- [ ] Negative HTTPClient codes are kept, shown on the error screen with the symbolic name, and included in the error content hash. `X-Device-Last-Error` keeps the numeric code only.
 - [ ] `uv run pytest`, `pio test -e native`, and `pio run -e inkplate2` succeed.
 - [ ] `docs/api-plan.md` and `docs/firmware-plan.md` match the implemented log line, headers, deadline, and screen line.
 - [ ] JSON departures contract is unchanged. Older firmware without the new headers still works.

@@ -707,6 +707,180 @@ void test_skip_refresh_rules(void) {
     );
 }
 
+void test_httpc_error_name_mapping(void) {
+    TEST_ASSERT_EQUAL_STRING("CONNECTION_REFUSED", httpc_error_name(-1));
+    TEST_ASSERT_EQUAL_STRING("SEND_HEADER_FAILED", httpc_error_name(-2));
+    TEST_ASSERT_EQUAL_STRING("SEND_PAYLOAD_FAILED", httpc_error_name(-3));
+    TEST_ASSERT_EQUAL_STRING("NOT_CONNECTED", httpc_error_name(-4));
+    TEST_ASSERT_EQUAL_STRING("CONNECTION_LOST", httpc_error_name(-5));
+    TEST_ASSERT_EQUAL_STRING("NO_STREAM", httpc_error_name(-6));
+    TEST_ASSERT_EQUAL_STRING("NO_HTTP_SERVER", httpc_error_name(-7));
+    TEST_ASSERT_EQUAL_STRING("TOO_LESS_RAM", httpc_error_name(-8));
+    TEST_ASSERT_EQUAL_STRING("ENCODING", httpc_error_name(-9));
+    TEST_ASSERT_EQUAL_STRING("STREAM_WRITE", httpc_error_name(-10));
+    TEST_ASSERT_EQUAL_STRING("READ_TIMEOUT", httpc_error_name(-11));
+    TEST_ASSERT_EQUAL_STRING("UNKNOWN", httpc_error_name(0));
+    TEST_ASSERT_EQUAL_STRING("UNKNOWN", httpc_error_name(-12));
+    TEST_ASSERT_EQUAL_STRING("UNKNOWN", httpc_error_name(200));
+}
+
+void test_connection_error_line_layout(void) {
+    char detail[32];
+    char line2[48];
+    char line3[16];
+
+    format_http_client_error_detail(-11, detail, sizeof(detail));
+    TEST_ASSERT_EQUAL_STRING("-11 READ_TIMEOUT", detail);
+    format_connection_error_lines(detail, line2, sizeof(line2), line3, sizeof(line3));
+    TEST_ASSERT_EQUAL_STRING("-11 READ_TIMEOUT retry 5 min", line2);
+    TEST_ASSERT_EQUAL_STRING("", line3);
+    TEST_ASSERT_TRUE(strlen(line2) <= ERROR_LINE_MAX_CHARS);
+
+    format_http_client_error_detail(-1, detail, sizeof(detail));
+    TEST_ASSERT_EQUAL_STRING("-1 CONNECTION_REFUSED", detail);
+    format_connection_error_lines(detail, line2, sizeof(line2), line3, sizeof(line3));
+    TEST_ASSERT_EQUAL_STRING("-1 CONNECTION_REFUSED retry 5 min", line2);
+    TEST_ASSERT_EQUAL_STRING("", line3);
+    TEST_ASSERT_TRUE(strlen(line2) <= ERROR_LINE_MAX_CHARS);
+
+    format_connection_error_lines(
+        "WIFI_TIMEOUT", line2, sizeof(line2), line3, sizeof(line3)
+    );
+    TEST_ASSERT_EQUAL_STRING("WIFI_TIMEOUT retry 5 min", line2);
+    TEST_ASSERT_EQUAL_STRING("", line3);
+
+    format_connection_error_lines(
+        "SEND_PAYLOAD_FAILED_AND_MORE",
+        line2,
+        sizeof(line2),
+        line3,
+        sizeof(line3)
+    );
+    TEST_ASSERT_EQUAL_STRING("SEND_PAYLOAD_FAILED_AND_MORE", line2);
+    TEST_ASSERT_EQUAL_STRING("retry 5 min", line3);
+}
+
+void test_device_header_formatting(void) {
+    DeviceWakeInfo wake;
+    wake.rssi = -68;
+    wake.wifi_ms = 2100;
+    wake.boot = 17;
+    char wake_header[DEVICE_WAKE_HEADER_MAX + 1];
+    format_device_wake_header(&wake, wake_header, sizeof(wake_header));
+    TEST_ASSERT_EQUAL_STRING("rssi=-68;wifi_ms=2100;boot=17", wake_header);
+    TEST_ASSERT_TRUE(strlen(wake_header) <= DEVICE_WAKE_HEADER_MAX);
+
+    DeviceWakeInfo wake_max;
+    wake_max.rssi = -120;
+    wake_max.wifi_ms = 60000;
+    wake_max.boot = 65535;
+    format_device_wake_header(&wake_max, wake_header, sizeof(wake_header));
+    TEST_ASSERT_EQUAL_STRING("rssi=-120;wifi_ms=60000;boot=65535", wake_header);
+    TEST_ASSERT_TRUE(strlen(wake_header) <= DEVICE_WAKE_HEADER_MAX);
+
+    DeviceLastError err;
+    memset(&err, 0, sizeof(err));
+    err.pending = 1;
+    err.kind = ERROR_KIND_HTTP;
+    err.code = -11;
+    err.http_status = 0;
+    err.rssi = -71;
+    err.wifi_ms = 2300;
+    err.count = 3;
+    char last_header[DEVICE_LAST_ERROR_HEADER_MAX + 1];
+    format_device_last_error_header(&err, last_header, sizeof(last_header));
+    TEST_ASSERT_EQUAL_STRING("k=http;c=-11;s=0;rssi=-71;wifi_ms=2300;n=3", last_header);
+    TEST_ASSERT_TRUE(strlen(last_header) <= DEVICE_LAST_ERROR_HEADER_MAX);
+
+    err.kind = ERROR_KIND_WIFI;
+    err.code = 0;
+    err.http_status = 0;
+    err.rssi = 0;
+    err.wifi_ms = 15000;
+    err.count = 1;
+    format_device_last_error_header(&err, last_header, sizeof(last_header));
+    TEST_ASSERT_EQUAL_STRING("k=wifi;c=0;s=0;rssi=0;wifi_ms=15000;n=1", last_header);
+
+    err.kind = ERROR_KIND_API;
+    err.code = 0;
+    err.http_status = 503;
+    err.rssi = -64;
+    err.wifi_ms = 1800;
+    err.count = 2;
+    format_device_last_error_header(&err, last_header, sizeof(last_header));
+    TEST_ASSERT_EQUAL_STRING("k=api;c=0;s=503;rssi=-64;wifi_ms=1800;n=2", last_header);
+
+    err.pending = 0;
+    format_device_last_error_header(&err, last_header, sizeof(last_header));
+    TEST_ASSERT_EQUAL_STRING("", last_header);
+
+    DeviceLastError max_err;
+    memset(&max_err, 0, sizeof(max_err));
+    max_err.pending = 1;
+    max_err.kind = ERROR_KIND_HTTP;
+    max_err.code = -99;
+    max_err.http_status = 599;
+    max_err.rssi = -120;
+    max_err.wifi_ms = 60000;
+    max_err.count = 65535;
+    format_device_last_error_header(&max_err, last_header, sizeof(last_header));
+    TEST_ASSERT_TRUE(strlen(last_header) <= DEVICE_LAST_ERROR_HEADER_MAX);
+}
+
+void test_device_last_error_rtc_transitions(void) {
+    DeviceLastError err;
+    memset(&err, 0, sizeof(err));
+    device_last_error_clear(&err);
+    TEST_ASSERT_EQUAL_UINT8(0, err.pending);
+    TEST_ASSERT_EQUAL_UINT32(0, err.count);
+
+    device_last_error_store_failure(&err, ERROR_KIND_HTTP, -11, 0, -71, 2300);
+    TEST_ASSERT_EQUAL_UINT8(1, err.pending);
+    TEST_ASSERT_EQUAL_UINT8(ERROR_KIND_HTTP, err.kind);
+    TEST_ASSERT_EQUAL_INT(-11, err.code);
+    TEST_ASSERT_EQUAL_UINT32(1, err.count);
+    char header[DEVICE_LAST_ERROR_HEADER_MAX + 1];
+    format_device_last_error_header(&err, header, sizeof(header));
+    TEST_ASSERT_EQUAL_STRING("k=http;c=-11;s=0;rssi=-71;wifi_ms=2300;n=1", header);
+
+    device_last_error_store_failure(&err, ERROR_KIND_WIFI, 0, 0, 0, 15000);
+    TEST_ASSERT_EQUAL_UINT32(2, err.count);
+    format_device_last_error_header(&err, header, sizeof(header));
+    TEST_ASSERT_EQUAL_STRING("k=wifi;c=0;s=0;rssi=0;wifi_ms=15000;n=2", header);
+
+    device_last_error_clear(&err);
+    TEST_ASSERT_EQUAL_UINT8(0, err.pending);
+    TEST_ASSERT_EQUAL_UINT32(0, err.count);
+    format_device_last_error_header(&err, header, sizeof(header));
+    TEST_ASSERT_EQUAL_STRING("", header);
+
+    device_last_error_store_failure(&err, ERROR_KIND_HTTP, -1, 0, -60, 1800);
+    device_last_error_store_failure(&err, ERROR_KIND_HTTP, -11, 0, -70, 2100);
+    device_last_error_clear(&err);
+    TEST_ASSERT_EQUAL_UINT8(0, err.pending);
+    TEST_ASSERT_EQUAL_INT(0, err.code);
+    TEST_ASSERT_EQUAL_UINT32(0, err.count);
+}
+
+void test_error_hash_uses_raw_http_client_code(void) {
+    uint32_t timeout_hash = content_hash_error(ERROR_KIND_HTTP, -11);
+    uint32_t refused_hash = content_hash_error(ERROR_KIND_HTTP, -1);
+    uint32_t zero_hash = content_hash_error(ERROR_KIND_HTTP, 0);
+    TEST_ASSERT_NOT_EQUAL(timeout_hash, refused_hash);
+    TEST_ASSERT_NOT_EQUAL(timeout_hash, zero_hash);
+
+    TEST_ASSERT_FALSE(
+        should_refresh_panel(
+            1, SCREEN_KIND_ERROR, timeout_hash, SCREEN_KIND_ERROR, timeout_hash
+        )
+    );
+    TEST_ASSERT_TRUE(
+        should_refresh_panel(
+            1, SCREEN_KIND_ERROR, timeout_hash, SCREEN_KIND_ERROR, refused_hash
+        )
+    );
+}
+
 int main(int argc, char **argv) {
     UNITY_BEGIN();
     RUN_TEST(test_parse_two_on_time_departures);
@@ -736,5 +910,10 @@ int main(int argc, char **argv) {
     RUN_TEST(test_format_change_cell_cases);
     RUN_TEST(test_change_col_text_x_cases);
     RUN_TEST(test_skip_refresh_rules);
+    RUN_TEST(test_httpc_error_name_mapping);
+    RUN_TEST(test_connection_error_line_layout);
+    RUN_TEST(test_device_header_formatting);
+    RUN_TEST(test_device_last_error_rtc_transitions);
+    RUN_TEST(test_error_hash_uses_raw_http_client_code);
     return UNITY_END();
 }

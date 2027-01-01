@@ -18,6 +18,7 @@ class Settings:
     plk_api_key: str
     plk_api_base_url: str
     plk_timeout_seconds: float
+    departures_deadline_seconds: float
     from_station_id: int
     to_station_id: int
     from_station_name: str
@@ -43,6 +44,7 @@ def load_settings() -> Settings:
             _env("PLK_API_BASE_URL", "https://pdp-api.plk-sa.pl")
         ),
         plk_timeout_seconds=float(_env("PLK_TIMEOUT_SECONDS", "8.0")),
+        departures_deadline_seconds=float(_env("DEPARTURES_DEADLINE_SECONDS", "8.0")),
         from_station_id=int(_env("FROM_STATION_ID", "79632")),
         to_station_id=int(_env("TO_STATION_ID", "80416")),
         from_station_name=_env("FROM_STATION_NAME", "Staniątki"),

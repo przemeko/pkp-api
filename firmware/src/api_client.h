@@ -29,8 +29,25 @@ struct FetchResult {
     uint8_t error_kind;
     char screen_line1[24];
     char screen_line2[48];
+    char screen_line3[16];
     char log_reason[48];
     DeparturesResponse response;
+};
+
+struct DeviceWakeInfo {
+    int rssi;
+    unsigned wifi_ms;
+    unsigned boot;
+};
+
+struct DeviceLastError {
+    uint8_t pending;
+    uint8_t kind;
+    int code;
+    int http_status;
+    int rssi;
+    unsigned wifi_ms;
+    unsigned count;
 };
 
 bool parse_departures_json(const char *json, size_t length, DeparturesResponse *out);
@@ -53,6 +70,33 @@ bool should_refresh_panel(
 
 void header_clock_from_generated_at(const char *generated_at, char out[6]);
 
+const char *httpc_error_name(int code);
+void format_http_client_error_detail(int code, char *out, size_t out_size);
+void format_connection_error_lines(
+    const char *detail,
+    char *line2,
+    size_t line2_size,
+    char *line3,
+    size_t line3_size
+);
+void format_device_wake_header(const DeviceWakeInfo *info, char *out, size_t out_size);
+void format_device_last_error_header(const DeviceLastError *err, char *out, size_t out_size);
+void device_last_error_store_failure(
+    DeviceLastError *err,
+    uint8_t kind,
+    int code,
+    int http_status,
+    int rssi,
+    unsigned wifi_ms
+);
+void device_last_error_clear(DeviceLastError *err);
+int clamp_device_rssi(int rssi);
+unsigned clamp_device_wifi_ms(unsigned wifi_ms);
+
 #ifdef ARDUINO
-bool fetch_departures(FetchResult *result);
+bool fetch_departures(
+    FetchResult *result,
+    const DeviceWakeInfo *wake,
+    const DeviceLastError *last_error
+);
 #endif

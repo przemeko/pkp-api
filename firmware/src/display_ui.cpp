@@ -257,7 +257,12 @@ void draw_empty_screen(Inkplate &display, const DeparturesResponse &resp) {
     draw_change_column(display, resp);
 }
 
-void draw_error_screen(Inkplate &display, const char *line1, const char *line2) {
+void draw_error_screen(
+    Inkplate &display,
+    const char *line1,
+    const char *line2,
+    const char *line3
+) {
     display.clearDisplay();
     display.fillScreen(INKPLATE2_WHITE);
     display.setTextWrap(false);
@@ -271,6 +276,11 @@ void draw_error_screen(Inkplate &display, const char *line1, const char *line2) 
     display.setTextColor(INKPLATE2_BLACK);
     display.setCursor(2, 52);
     print_ascii(display, line2);
+
+    if (line3 != nullptr && line3[0] != '\0') {
+        display.setCursor(2, 68);
+        print_ascii(display, line3);
+    }
 }
 
 #endif
