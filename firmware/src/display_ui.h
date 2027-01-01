@@ -19,5 +19,10 @@ int change_col_text_x(int text_width_px);
 class Inkplate;
 void draw_success_screen(Inkplate &display, const DeparturesResponse &resp);
 void draw_empty_screen(Inkplate &display, const DeparturesResponse &resp);
-void draw_error_screen(Inkplate &display, const char *line1, const char *line2);
+void draw_error_screen(
+    Inkplate &display,
+    const char *line1,
+    const char *line2,
+    const char *line3
+);
 #endif

@@ -2,7 +2,7 @@
 
 This document is the executable specification for the Inkplate 2 client. Implement it as written. Do not add firmware source in the planning change that introduced this file; the next implementation step creates `firmware/` from this blueprint.
 
-The HTTP payload is the live v1 contract on `main`, produced by `app/departures.py` and `app/main.py`. Field names, types, and error bodies below match that code. The right-edge timetable-change column is specified in [`docs/inkplate-change-table-plan.md`](inkplate-change-table-plan.md).
+The HTTP payload is the live v1 contract on `main`, produced by `app/departures.py` and `app/main.py`. Field names, types, and error bodies below match that code. The right-edge timetable-change column is specified in [`docs/inkplate-change-table-plan.md`](inkplate-change-table-plan.md). Connection-error diagnostics, RTC last-error state, and the optional `X-Device-Wake` / `X-Device-Last-Error` headers are specified in [`docs/device-error-diagnostics-plan.md`](device-error-diagnostics-plan.md).
 
 ---
 
@@ -333,10 +333,12 @@ drawFastHLine(160, 59, 52, INKPLATE2_BLACK)
 
 **Empty `departures`:** header as in §5.1, then size 2 black `Brak` at `(2, 32)` and `pociagow` at `(2, 52)`, size 1 clock at `(2, 72)`, plus the change column.
 
-**Wi-Fi / HTTP / JSON error:** two-line error card, then deep sleep immediately.
+**Wi-Fi / HTTP / JSON error:** error card, then deep sleep immediately.
 
-- Line 1, size 2, red: `BLAD POLACZENIA` for Wi-Fi or TCP failure; `BLAD API 503` (or the actual status) for a non-2xx HTTP response; `BLAD API` for malformed JSON after HTTP 200.
-- Line 2, size 1, black: short reason (`WiFi timeout`, `HTTP timeout`, `JSON`, or the API `error` string if it fits) plus the next retry interval (`retry 5 min`).
+- Line 1 at `(2, 28)`, size 2, red: `BLAD POLACZENIA` for Wi-Fi or TCP failure; `BLAD API 503` (or the actual status) for a non-2xx HTTP response; `BLAD API` for malformed JSON after HTTP 200.
+- Connection failures show the raw HTTPClient code and symbolic name, for example `-11 READ_TIMEOUT` or `-1 CONNECTION_REFUSED`. Wi-Fi timeout uses `WIFI_TIMEOUT`. Size-1 default font is 6 px/char, so a line holds at most 35 characters. If `<detail> retry 5 min` fits, it is line 2 at `(2, 52)`. If it does not fit, line 2 is `<detail>` and line 3 at `(2, 68)` is `retry 5 min`.
+- Body-read timeout after a positive HTTP status keeps line 2 `HTTP timeout retry 5 min`.
+- API / JSON line 2 stays the short reason (`JSON` or the API `error` string if it fits) plus `retry 5 min`.
 
 The first failed fetch replaces the previous departure frame so a stale board is obvious. A later wake with the same error kind and status skips `display.display()` (§6.2).
 
@@ -391,6 +393,7 @@ Keep in `RTC_DATA_ATTR`:
 - `uint32_t last_content_hash`
 - `uint8_t last_screen_kind` (`0` = none / cold boot, `1` = departures, `2` = empty, `3` = error)
 - `uint8_t rtc_ready` (set to `1` after the first completed cycle)
+- last-error fields and `wake_boot_count` as specified in [`docs/device-error-diagnostics-plan.md`](device-error-diagnostics-plan.md) §7.3
 
 Hash the rendered content with FNV-1a 32-bit over a canonical ASCII string:
 
@@ -398,7 +401,7 @@ Hash the rendered content with FNV-1a 32-bit over a canonical ASCII string:
 - departure `count`
 - for each of the up to 2 departures: `scheduled`, `delay_min`, `cancelled`
 - countdown suffix `|p=<perm or ->|t=<temp days or ->|u=<until or ->`
-- for an error screen: the error kind and HTTP status
+- for an error screen: the error kind and HTTP status (HTTPClient failures store the raw negative code in that status field)
 
 The success canonical buffer is 160 bytes. Empty screens use the same countdown suffix, because the empty screen now draws the column. Leave `generated_at`, the header `HH:MM`, `estimated`, and `in_minutes` out of the hash. Those values can change on a successful fetch even when the visible planned times are unchanged. An unchanged hash means the panel already shows the correct frame. The header clock then stays at the last actual refresh, which is the intended meaning of that field. Countdown fields do not affect sleep calculation.
 
@@ -501,6 +504,7 @@ Content hash and skip-refresh:
 - matching `screen_kind` and hash → skip refresh, day and night
 - cold boot, hash/kind change, or error recovery → refresh
 - repeated identical error kind/status → skip refresh
+- `X-Device-Wake` / `X-Device-Last-Error` formatters, last-error RTC transitions, `httpc_error_name`, connection-error line layout, and distinct hashes for HTTPClient `-1` vs `-11`
 
 ### Step 3: Live end-to-end test
 

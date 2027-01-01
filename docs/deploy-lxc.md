@@ -63,6 +63,7 @@ cat >/etc/pkp-api.env <<'EOF'
 PLK_API_KEY=replace-me
 PLK_API_BASE_URL=https://pdp-api.plk-sa.pl
 PLK_TIMEOUT_SECONDS=8.0
+DEPARTURES_DEADLINE_SECONDS=8.0
 FROM_STATION_ID=79632
 TO_STATION_ID=80416
 FROM_STATION_NAME=Staniątki
@@ -100,7 +101,13 @@ Logs:
 
 ```bash
 journalctl -u pkp-api -f
+journalctl -u pkp-api -n 50 --no-pager | grep duration_ms
+journalctl -u pkp-api -n 50 --no-pager | grep device_last_error
+journalctl -u pkp-api -n 50 --no-pager | grep device_wake
+journalctl -u pkp-api -n 50 --no-pager | grep slow_request
 ```
+
+Every request line includes `duration_ms=`. After the Inkplate firmware that sends diagnostic headers is flashed, a successful wake may also log `device_wake=` and, after a recovered failure, `device_last_error=`. Rejected headers log `rejected` and never echo the raw value.
 
 Status and verification:
 
